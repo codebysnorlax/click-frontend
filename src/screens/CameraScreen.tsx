@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { ComponentRef, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
   Easing,
@@ -16,11 +16,15 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { AmbientCanvas } from '../components/AmbientCanvas';
 import { CameraOptionsMenu } from '../components/CameraOptionsMenu';
-import { ConfirmationOverlay } from '../components/ConfirmationOverlay';
+import {
+  ConfirmationOverlay,
+  PendingCapture,
+  SourceRect,
+} from '../components/ConfirmationOverlay';
 import { GlassButton } from '../components/GlassButton';
 import { GlassCard } from '../components/GlassCard';
 import { StatusDot } from '../components/StatusDot';
-import { AcceptedTempCapture, useAppState } from '../context/AppStateContext';
+import { useAppState } from '../context/AppStateContext';
 import { deleteTempFile, moveCaptureToTemp } from '../services/storageService';
 import { brandColors, getTheme, radii, spacing, typography } from '../theme/tokens';
 import type {
@@ -55,8 +59,13 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   const [permission, requestPermission] = useCameraPermissions();
 
   const cameraRef = useRef<CameraView | null>(null);
+  const viewfinderRef = useRef<ComponentRef<typeof View> | null>(null);
   const timerHandleRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const captureLockRef = useRef<boolean>(false);
+
   const shutterRingFillAnim = useRef(new Animated.Value(0)).current;
+  const shutterFlashOpacity = useRef(new Animated.Value(0)).current;
+  const viewfinderRecoilScale = useRef(new Animated.Value(1)).current;
   const cloudPulseAnim = useRef(new Animated.Value(1)).current;
   const darkTheme = getTheme('dark');
 
@@ -68,7 +77,8 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   const [isCapturing, setIsCapturing] = useState(false);
   const [countdownRemaining, setCountdownRemaining] = useState<number | null>(null);
   const [showStatusTooltip, setShowStatusTooltip] = useState(false);
-  const [pendingCapture, setPendingCapture] = useState<AcceptedTempCapture | null>(null);
+  const [pendingCapture, setPendingCapture] = useState<PendingCapture | null>(null);
+  const [isOverlayImageReady, setIsOverlayImageReady] = useState(false);
   const [captureError, setCaptureError] = useState<string | null>(null);
 
   const cancelActiveCountdown = useCallback(() => {
@@ -76,11 +86,12 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
       clearTimeout(timerHandleRef.current);
       timerHandleRef.current = null;
     }
+    captureLockRef.current = false;
     setCountdownRemaining(null);
     setIsCapturing(false);
   }, []);
 
-  const triggerShutterRingFill = useCallback(() => {
+  const triggerShutterEffects = useCallback(() => {
     shutterRingFillAnim.stopAnimation();
     shutterRingFillAnim.setValue(0);
     Animated.sequence([
@@ -97,7 +108,41 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
         useNativeDriver: true,
       }),
     ]).start();
-  }, [shutterRingFillAnim]);
+
+    shutterFlashOpacity.stopAnimation();
+    shutterFlashOpacity.setValue(0);
+    Animated.sequence([
+      Animated.timing(shutterFlashOpacity, {
+        toValue: 0.78,
+        duration: 25,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(shutterFlashOpacity, {
+        toValue: 0,
+        duration: 40,
+        easing: Easing.in(Easing.cubic),
+        useNativeDriver: true,
+      }),
+    ]).start();
+
+    viewfinderRecoilScale.stopAnimation();
+    Animated.timing(viewfinderRecoilScale, {
+      toValue: 0.975,
+      duration: 60,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, [shutterFlashOpacity, shutterRingFillAnim, viewfinderRecoilScale]);
+
+  const restoreViewfinder = useCallback(() => {
+    Animated.timing(viewfinderRecoilScale, {
+      toValue: 1,
+      duration: 160,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, [viewfinderRecoilScale]);
 
   const triggerCloudPulse = useCallback(() => {
     cloudPulseAnim.stopAnimation();
@@ -154,14 +199,46 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
     }
   }, [aspectRatio, screenHeight, screenWidth]);
 
+  const measureViewfinderRect = useCallback((): Promise<SourceRect> => {
+    const fallback: SourceRect = {
+      x: (screenWidth - viewfinderDimensions.width) / 2,
+      y: (screenHeight - viewfinderDimensions.height) / 2,
+      width: viewfinderDimensions.width,
+      height: viewfinderDimensions.height,
+    };
+
+    return new Promise((resolve) => {
+      const node = viewfinderRef.current;
+      if (!node || typeof node.measureInWindow !== 'function') {
+        resolve(fallback);
+        return;
+      }
+
+      node.measureInWindow((x, y, width, height) => {
+        if (width > 0 && height > 0) {
+          resolve({ x, y, width, height });
+        } else {
+          resolve(fallback);
+        }
+      });
+    });
+  }, [
+    screenHeight,
+    screenWidth,
+    viewfinderDimensions.height,
+    viewfinderDimensions.width,
+  ]);
+
   const executeShutterCapture = useCallback(async () => {
     if (!cameraRef.current || !cameraReady || pendingCapture) {
+      captureLockRef.current = false;
       setIsCapturing(false);
       return;
     }
 
     setCaptureError(null);
-    triggerShutterRingFill();
+    const sourceRectPromise = measureViewfinderRect();
+    triggerShutterEffects();
 
     try {
       const photo = await cameraRef.current.takePictureAsync({
@@ -169,19 +246,39 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
         skipProcessing: false,
       });
       if (!photo?.uri) {
+        captureLockRef.current = false;
+        restoreViewfinder();
         setCaptureError('Capture failed — no image returned');
         return;
       }
 
-      const tempFile = await moveCaptureToTemp(photo.uri);
-      setPendingCapture(tempFile);
+      const [sourceRect, tempFile] = await Promise.all([
+        sourceRectPromise,
+        moveCaptureToTemp(photo.uri),
+      ]);
+
+      setIsOverlayImageReady(false);
+      setPendingCapture({
+        ...tempFile,
+        sourceRect,
+        photoWidth: photo.width,
+        photoHeight: photo.height,
+      });
     } catch (err) {
+      captureLockRef.current = false;
+      restoreViewfinder();
       setCaptureError(err instanceof Error ? err.message : 'Unable to capture photo');
     } finally {
       setIsCapturing(false);
       setCountdownRemaining(null);
     }
-  }, [cameraReady, pendingCapture, triggerShutterRingFill]);
+  }, [
+    cameraReady,
+    measureViewfinderRect,
+    pendingCapture,
+    restoreViewfinder,
+    triggerShutterEffects,
+  ]);
 
   const handleShutterPress = useCallback(() => {
     if (countdownRemaining !== null) {
@@ -189,10 +286,11 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
       return;
     }
 
-    if (isCapturing || pendingCapture || !cameraReady) {
+    if (captureLockRef.current || isCapturing || pendingCapture || !cameraReady) {
       return;
     }
 
+    captureLockRef.current = true;
     setShowStatusTooltip(false);
     setCaptureError(null);
     setIsCapturing(true);
@@ -225,20 +323,34 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
     timerSeconds,
   ]);
 
-  const handleConfirmationCancelled = useCallback((capture: AcceptedTempCapture) => {
-    deleteTempFile(capture.localUri);
-    setPendingCapture(null);
+  const handleOverlayImageReady = useCallback(() => {
+    setIsOverlayImageReady(true);
   }, []);
 
-  const handleConfirmationAccepted = useCallback(
-    async (capture: AcceptedTempCapture) => {
+  const handleConfirmationCancelled = useCallback(
+    (capture: PendingCapture) => {
+      deleteTempFile(capture.localUri);
       setPendingCapture(null);
+      setIsOverlayImageReady(false);
+      captureLockRef.current = false;
+      restoreViewfinder();
+    },
+    [restoreViewfinder]
+  );
+
+  const handleConfirmationAccepted = useCallback(
+    async (capture: PendingCapture) => {
+      setPendingCapture(null);
+      setIsOverlayImageReady(false);
+      captureLockRef.current = false;
+      restoreViewfinder();
+
       const result = await acceptCapturedPhoto(capture);
       if (result.galleryError) {
         setCaptureError(result.galleryError);
       }
     },
-    [acceptCapturedPhoto]
+    [acceptCapturedPhoto, restoreViewfinder]
   );
 
   const toggleFacing = useCallback(() => {
@@ -299,17 +411,36 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
 
       {/* Vertically centered viewfinder container on #0A0D12 obsidian canvas */}
       <View style={styles.viewfinderStage}>
-        <View style={[styles.viewfinderFrame, viewfinderDimensions]}>
-          <CameraView
-            ref={cameraRef}
-            style={StyleSheet.absoluteFill}
-            facing={facing}
-            flash={flashMode}
-            ratio={mapAspectToCameraRatio(aspectRatio)}
-            mode="picture"
-            onCameraReady={() => setCameraReady(true)}
-          />
-        </View>
+        <Animated.View
+          style={{
+            transform: [{ scale: viewfinderRecoilScale }],
+            opacity: pendingCapture && isOverlayImageReady ? 0 : 1,
+          }}
+        >
+          <View
+            ref={viewfinderRef}
+            collapsable={false}
+            style={[styles.viewfinderFrame, viewfinderDimensions]}
+          >
+            <CameraView
+              ref={cameraRef}
+              style={StyleSheet.absoluteFill}
+              facing={facing}
+              flash={flashMode}
+              ratio={mapAspectToCameraRatio(aspectRatio)}
+              mode="picture"
+              onCameraReady={() => setCameraReady(true)}
+            />
+            <Animated.View
+              pointerEvents="none"
+              style={[
+                StyleSheet.absoluteFill,
+                styles.shutterFlash,
+                { opacity: shutterFlashOpacity },
+              ]}
+            />
+          </View>
+        </Animated.View>
       </View>
 
       {/* Subtle top and bottom scrims behind controls */}
@@ -465,9 +596,10 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
         </View>
       </View>
 
-      {/* 5-Second Photo Confirmation Overlay */}
+      {/* Single continuous physical photo extraction & 5s confirmation layer */}
       <ConfirmationOverlay
         capture={pendingCapture}
+        onImageReady={handleOverlayImageReady}
         onCancelled={handleConfirmationCancelled}
         onAccepted={handleConfirmationAccepted}
         onFlyToCloudLanding={triggerCloudPulse}
@@ -489,6 +621,9 @@ const styles = StyleSheet.create({
   viewfinderFrame: {
     overflow: 'hidden',
     backgroundColor: brandColors.obsidian,
+  },
+  shutterFlash: {
+    backgroundColor: '#FFFFFF',
   },
   topScrim: {
     position: 'absolute',

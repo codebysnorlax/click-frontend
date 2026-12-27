@@ -1,8 +1,6 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Animated,
   BackHandler,
-  Easing,
   Image,
   LayoutChangeEvent,
   Pressable,
@@ -11,6 +9,16 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
+import Animated, {
+  cancelAnimation,
+  Easing,
+  runOnJS,
+  useAnimatedStyle,
+  useSharedValue,
+  withDelay,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { AcceptedTempCapture } from '../context/AppStateContext';
@@ -22,25 +30,44 @@ import {
   typography,
 } from '../theme/tokens';
 
+export interface SourceRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface PendingCapture extends AcceptedTempCapture {
+  sourceRect: SourceRect;
+  photoWidth?: number;
+  photoHeight?: number;
+}
+
 interface ConfirmationOverlayProps {
-  capture: AcceptedTempCapture | null;
-  onCancelled: (capture: AcceptedTempCapture) => void;
-  onAccepted: (capture: AcceptedTempCapture) => Promise<void>;
+  capture: PendingCapture | null;
+  onImageReady?: () => void;
+  onCancelled: (capture: PendingCapture) => void;
+  onAccepted: (capture: PendingCapture) => Promise<void>;
   onFlyToCloudLanding?: () => void;
 }
 
 const CONFIRMATION_DURATION_MS = 5000;
 const CANCEL_ROSE = '#E5A1A1';
+const EXTRACTION_SPRING = {
+  damping: 18,
+  stiffness: 170,
+  mass: 0.9,
+} as const;
 
 /**
- * 5-second Photo Confirmation Overlay with 3D convex liquid-glass pill PNGs,
- * native-driven rounded `translateX` liquid fill, "Grab & Present" entrance,
- * and "Fly to Cloud" accept flight.
- * Uses a synchronous `settledRef` guard so `Cancel`, `Done`, and the 5s auto-accept timer
- * can never settle or queue the same capture more than once.
+ * Single continuous Reanimated photo layer that physically detaches from the live
+ * viewfinder `sourceRect`, springs into its centered review card `destRect`, reveals
+ * 3D liquid-glass `Cancel`/`Done` pills, and either cancels or flies into the bottom-left
+ * Cloud button while guarded by the synchronous `settledRef` 5-second lock.
  */
 export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
   capture,
+  onImageReady,
   onCancelled,
   onAccepted,
   onFlyToCloudLanding,
@@ -50,38 +77,91 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
 
   const settledRef = useRef<boolean>(false);
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const extractedForIdRef = useRef<string | null>(null);
   const liquidStartedForIdRef = useRef<string | null>(null);
-
-  // Native-driven entrance, liquid slide, and exit animations (60fps)
-  const liquidTranslateX = useRef(new Animated.Value(-200)).current;
-  const backdropOpacity = useRef(new Animated.Value(0)).current;
-  const cardScale = useRef(new Animated.Value(1.09)).current;
-  const cardOpacity = useRef(new Animated.Value(0.85)).current;
-  const cardTranslateX = useRef(new Animated.Value(0)).current;
-  const cardTranslateY = useRef(new Animated.Value(0)).current;
-  const flyFadeProgress = useRef(new Animated.Value(0)).current;
-  const pillsTranslateY = useRef(new Animated.Value(16)).current;
-  const pillsOpacity = useRef(new Animated.Value(0)).current;
+  const activeCaptureRef = useRef<PendingCapture | null>(null);
 
   const [pillWidth, setPillWidth] = useState(0);
-  const [isFlyingOut, setIsFlyingOut] = useState(false);
-  const [isSettling, setIsSettling] = useState<boolean>(false);
+  const [isSettling, setIsSettling] = useState(false);
 
-  const maxFrameWidth = screenWidth - spacing.pageMargin * 2;
-  const maxFrameHeight = Math.min(
-    screenHeight * 0.72,
-    screenHeight - insets.top - insets.bottom - 120
-  );
-  const frameWidth = Math.min(maxFrameWidth, maxFrameHeight * (3 / 4));
-  const frameHeight = frameWidth * (4 / 3);
+  // Reanimated UI-thread shared values
+  const cardX = useSharedValue(0);
+  const cardY = useSharedValue(0);
+  const cardW = useSharedValue(0);
+  const cardH = useSharedValue(0);
+  const cardRadius = useSharedValue(0);
+  const cardOpacity = useSharedValue(1);
+  const cardScale = useSharedValue(1);
+  const cardTranslateX = useSharedValue(0);
+  const cardTranslateY = useSharedValue(0);
+  const cardShadowOpacity = useSharedValue(0);
+  const backdropOpacity = useSharedValue(0);
+  const pillsOpacity = useSharedValue(0);
+  const pillsTranslateY = useSharedValue(18);
+  const liquidTranslateX = useSharedValue(-200);
 
-  const clearTimers = useCallback(() => {
+  const destRect = useMemo<SourceRect>(() => {
+    const maxFrameWidth = screenWidth - spacing.pageMargin * 2;
+    const maxFrameHeight = Math.min(
+      screenHeight * 0.68,
+      screenHeight - insets.top - insets.bottom - 136
+    );
+
+    const photoRatio =
+      capture &&
+      capture.photoWidth &&
+      capture.photoHeight &&
+      capture.photoHeight > 0
+        ? capture.photoWidth / capture.photoHeight
+        : capture && capture.sourceRect.height > 0
+        ? capture.sourceRect.width / capture.sourceRect.height
+        : 3 / 4;
+
+    let destWidth = maxFrameWidth;
+    let destHeight = destWidth / photoRatio;
+    if (destHeight > maxFrameHeight) {
+      destHeight = maxFrameHeight;
+      destWidth = destHeight * photoRatio;
+    }
+
+    const availableTop = insets.top + spacing.gutterLg;
+    const availableBottom = screenHeight - (insets.bottom + spacing.gutterXl + 66);
+    const availableCenterY = (availableTop + availableBottom) / 2;
+
+    return {
+      x: (screenWidth - destWidth) / 2,
+      y: Math.max(availableTop, availableCenterY - destHeight / 2),
+      width: destWidth,
+      height: destHeight,
+    };
+  }, [
+    capture,
+    insets.bottom,
+    insets.top,
+    screenHeight,
+    screenWidth,
+  ]);
+
+  const clearTimersAndAnimations = useCallback(() => {
     if (timeoutRef.current) {
       clearTimeout(timeoutRef.current);
       timeoutRef.current = null;
     }
-    liquidTranslateX.stopAnimation();
+    cancelAnimation(liquidTranslateX);
   }, [liquidTranslateX]);
+
+  const finishAccept = useCallback(() => {
+    const current = activeCaptureRef.current;
+    if (!current) return;
+    onFlyToCloudLanding?.();
+    void onAccepted(current);
+  }, [onAccepted, onFlyToCloudLanding]);
+
+  const finishCancel = useCallback(() => {
+    const current = activeCaptureRef.current;
+    if (!current) return;
+    onCancelled(current);
+  }, [onCancelled]);
 
   const handleSettle = useCallback(
     (mode: 'cancel' | 'accept') => {
@@ -89,167 +169,162 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
         return;
       }
       settledRef.current = true;
-      clearTimers();
+      clearTimersAndAnimations();
       setIsSettling(true);
 
       if (mode === 'cancel') {
-        Animated.parallel([
-          Animated.timing(cardScale, {
-            toValue: 0.92,
-            duration: 160,
-            easing: Easing.in(Easing.cubic),
-            useNativeDriver: true,
-          }),
-          Animated.timing(cardOpacity, {
-            toValue: 0,
-            duration: 160,
-            easing: Easing.in(Easing.cubic),
-            useNativeDriver: true,
-          }),
-          Animated.timing(backdropOpacity, {
-            toValue: 0,
-            duration: 160,
-            easing: Easing.out(Easing.cubic),
-            useNativeDriver: true,
-          }),
-          Animated.timing(pillsOpacity, {
-            toValue: 0,
-            duration: 140,
-            easing: Easing.out(Easing.cubic),
-            useNativeDriver: true,
-          }),
-        ]).start(() => {
-          onCancelled(capture);
+        backdropOpacity.value = withTiming(0, {
+          duration: 160,
+          easing: Easing.out(Easing.cubic),
         });
+        pillsOpacity.value = withTiming(0, {
+          duration: 140,
+          easing: Easing.out(Easing.cubic),
+        });
+        cardShadowOpacity.value = withTiming(0, { duration: 140 });
+        cardScale.value = withTiming(0.92, {
+          duration: 160,
+          easing: Easing.in(Easing.cubic),
+        });
+        cardOpacity.value = withTiming(
+          0,
+          {
+            duration: 160,
+            easing: Easing.in(Easing.cubic),
+          },
+          (finished) => {
+            if (finished) {
+              runOnJS(finishCancel)();
+            }
+          }
+        );
         return;
       }
 
-      // Accept -> "Fly to Bottom-Left Cloud Button"
+      // Ensure geometry settles cleanly if tapped during extraction spring
+      cardX.value = withTiming(destRect.x, { duration: 120 });
+      cardY.value = withTiming(destRect.y, { duration: 120 });
+      cardW.value = withTiming(destRect.width, { duration: 120 });
+      cardH.value = withTiming(destRect.height, { duration: 120 });
+      cardRadius.value = withTiming(radii.xl, { duration: 120 });
+
       const barWidth = Math.min(screenWidth - spacing.gutterXl * 2, 320);
-      const targetX = -(barWidth / 2 - 24);
-      const targetY = screenHeight / 2 - (insets.bottom + spacing.gutterXl + 24);
+      const cloudCenterX = screenWidth / 2 - (barWidth / 2 - 24);
+      const cloudCenterY = screenHeight - (insets.bottom + spacing.gutterXl + 24);
+      const cardCenterX = destRect.x + destRect.width / 2;
+      const cardCenterY = destRect.y + destRect.height / 2;
+      const targetX = cloudCenterX - cardCenterX;
+      const targetY = cloudCenterY - cardCenterY;
 
-      setIsFlyingOut(true);
-      flyFadeProgress.setValue(0);
-
-      Animated.parallel([
-        Animated.timing(backdropOpacity, {
-          toValue: 0,
-          duration: 160,
-          easing: Easing.out(Easing.cubic),
-          useNativeDriver: true,
-        }),
-        Animated.timing(pillsOpacity, {
-          toValue: 0,
-          duration: 160,
-          easing: Easing.out(Easing.cubic),
-          useNativeDriver: true,
-        }),
-        Animated.timing(cardTranslateX, {
-          toValue: targetX,
-          duration: 360,
-          easing: Easing.inOut(Easing.cubic),
-          useNativeDriver: true,
-        }),
-        Animated.timing(cardTranslateY, {
-          toValue: targetY,
-          duration: 360,
-          easing: Easing.inOut(Easing.cubic),
-          useNativeDriver: true,
-        }),
-        Animated.timing(cardScale, {
-          toValue: 0.14,
-          duration: 360,
-          easing: Easing.inOut(Easing.cubic),
-          useNativeDriver: true,
-        }),
-        Animated.timing(flyFadeProgress, {
-          toValue: 1,
-          duration: 360,
-          easing: Easing.linear,
-          useNativeDriver: true,
-        }),
-      ]).start(() => {
-        onFlyToCloudLanding?.();
-        void onAccepted(capture);
+      backdropOpacity.value = withTiming(0, {
+        duration: 150,
+        easing: Easing.out(Easing.cubic),
       });
+      pillsOpacity.value = withTiming(0, {
+        duration: 150,
+        easing: Easing.out(Easing.cubic),
+      });
+      cardShadowOpacity.value = withTiming(0, { duration: 200 });
+      cardTranslateX.value = withTiming(targetX, {
+        duration: 360,
+        easing: Easing.inOut(Easing.cubic),
+      });
+      cardTranslateY.value = withTiming(targetY, {
+        duration: 360,
+        easing: Easing.inOut(Easing.cubic),
+      });
+      cardScale.value = withTiming(0.14, {
+        duration: 360,
+        easing: Easing.inOut(Easing.cubic),
+      });
+      cardOpacity.value = withDelay(
+        270,
+        withTiming(
+          0,
+          {
+            duration: 90,
+            easing: Easing.out(Easing.cubic),
+          },
+          (finished) => {
+            if (finished) {
+              runOnJS(finishAccept)();
+            }
+          }
+        )
+      );
     },
     [
       backdropOpacity,
       capture,
+      cardH,
       cardOpacity,
+      cardRadius,
       cardScale,
+      cardShadowOpacity,
       cardTranslateX,
       cardTranslateY,
-      clearTimers,
-      flyFadeProgress,
+      cardW,
+      cardX,
+      cardY,
+      clearTimersAndAnimations,
+      destRect.height,
+      destRect.width,
+      destRect.x,
+      destRect.y,
+      finishAccept,
+      finishCancel,
       insets.bottom,
-      onAccepted,
-      onCancelled,
-      onFlyToCloudLanding,
       pillsOpacity,
       screenHeight,
       screenWidth,
     ]
   );
 
+  // Mount / capture reset & 5-second auto-accept gate
   useEffect(() => {
+    activeCaptureRef.current = capture;
+
     if (!capture) {
-      clearTimers();
+      clearTimersAndAnimations();
+      cancelAnimation(cardX);
+      cancelAnimation(cardY);
+      cancelAnimation(cardW);
+      cancelAnimation(cardH);
+      cancelAnimation(cardRadius);
+      cancelAnimation(cardOpacity);
+      cancelAnimation(cardScale);
+      cancelAnimation(cardTranslateX);
+      cancelAnimation(cardTranslateY);
+      cancelAnimation(cardShadowOpacity);
+      cancelAnimation(backdropOpacity);
+      cancelAnimation(pillsOpacity);
+      cancelAnimation(pillsTranslateY);
       settledRef.current = false;
+      extractedForIdRef.current = null;
       liquidStartedForIdRef.current = null;
       setIsSettling(false);
-      setIsFlyingOut(false);
       return;
     }
 
     settledRef.current = false;
+    extractedForIdRef.current = null;
     liquidStartedForIdRef.current = null;
     setIsSettling(false);
-    setIsFlyingOut(false);
 
-    // Reset animation values for "Grab & Present" entrance
-    backdropOpacity.setValue(0);
-    cardScale.setValue(1.09);
-    cardOpacity.setValue(0.85);
-    cardTranslateX.setValue(0);
-    cardTranslateY.setValue(0);
-    flyFadeProgress.setValue(0);
-    pillsTranslateY.setValue(16);
-    pillsOpacity.setValue(0);
-
-    Animated.parallel([
-      Animated.timing(backdropOpacity, {
-        toValue: 1,
-        duration: 260,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(cardScale, {
-        toValue: 1,
-        duration: 260,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(cardOpacity, {
-        toValue: 1,
-        duration: 260,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(pillsTranslateY, {
-        toValue: 0,
-        duration: 260,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(pillsOpacity, {
-        toValue: 1,
-        duration: 260,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-    ]).start();
+    // Position the single continuous photo layer directly over the live viewfinder
+    cardX.value = capture.sourceRect.x;
+    cardY.value = capture.sourceRect.y;
+    cardW.value = capture.sourceRect.width;
+    cardH.value = capture.sourceRect.height;
+    cardRadius.value = 0;
+    cardOpacity.value = 1;
+    cardScale.value = 1;
+    cardTranslateX.value = 0;
+    cardTranslateY.value = 0;
+    cardShadowOpacity.value = 0;
+    backdropOpacity.value = 0;
+    pillsOpacity.value = 0;
+    pillsTranslateY.value = 18;
 
     timeoutRef.current = setTimeout(() => {
       handleSettle('accept');
@@ -261,18 +336,23 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
     });
 
     return () => {
-      clearTimers();
+      clearTimersAndAnimations();
       backSub.remove();
     };
   }, [
     backdropOpacity,
     capture,
+    cardH,
     cardOpacity,
+    cardRadius,
     cardScale,
+    cardShadowOpacity,
     cardTranslateX,
     cardTranslateY,
-    clearTimers,
-    flyFadeProgress,
+    cardW,
+    cardX,
+    cardY,
+    clearTimersAndAnimations,
     handleSettle,
     pillsOpacity,
     pillsTranslateY,
@@ -287,14 +367,59 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
       return;
     }
     liquidStartedForIdRef.current = capture.id;
-    liquidTranslateX.setValue(-pillWidth);
-    Animated.timing(liquidTranslateX, {
-      toValue: 0,
+    liquidTranslateX.value = -pillWidth;
+    liquidTranslateX.value = withTiming(0, {
       duration: CONFIRMATION_DURATION_MS,
       easing: Easing.linear,
-      useNativeDriver: true,
-    }).start();
+    });
   }, [capture, liquidTranslateX, pillWidth]);
+
+  // Trigger physical extraction once the decoded JPEG is ready
+  const handlePreviewImageLoad = useCallback(() => {
+    if (!capture || extractedForIdRef.current === capture.id || settledRef.current) {
+      return;
+    }
+    extractedForIdRef.current = capture.id;
+    onImageReady?.();
+
+    cardX.value = withDelay(50, withSpring(destRect.x, EXTRACTION_SPRING));
+    cardY.value = withDelay(50, withSpring(destRect.y, EXTRACTION_SPRING));
+    cardW.value = withDelay(50, withSpring(destRect.width, EXTRACTION_SPRING));
+    cardH.value = withDelay(50, withSpring(destRect.height, EXTRACTION_SPRING));
+    cardRadius.value = withDelay(50, withSpring(radii.xl, EXTRACTION_SPRING));
+    cardShadowOpacity.value = withDelay(
+      50,
+      withTiming(0.65, { duration: 320, easing: Easing.out(Easing.cubic) })
+    );
+    backdropOpacity.value = withDelay(
+      50,
+      withTiming(1, { duration: 320, easing: Easing.out(Easing.cubic) })
+    );
+    pillsOpacity.value = withDelay(
+      340,
+      withTiming(1, { duration: 200, easing: Easing.out(Easing.cubic) })
+    );
+    pillsTranslateY.value = withDelay(
+      340,
+      withTiming(0, { duration: 200, easing: Easing.out(Easing.cubic) })
+    );
+  }, [
+    backdropOpacity,
+    capture,
+    cardH,
+    cardRadius,
+    cardShadowOpacity,
+    cardW,
+    cardX,
+    cardY,
+    destRect.height,
+    destRect.width,
+    destRect.x,
+    destRect.y,
+    onImageReady,
+    pillsOpacity,
+    pillsTranslateY,
+  ]);
 
   const handleDonePillLayout = useCallback((event: LayoutChangeEvent) => {
     const nextWidth = Math.round(event.nativeEvent.layout.width);
@@ -303,21 +428,49 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
     }
   }, []);
 
+  const backdropAnimatedStyle = useAnimatedStyle(() => ({
+    opacity: backdropOpacity.value,
+  }));
+
+  const cardAnimatedStyle = useAnimatedStyle(() => ({
+    left: cardX.value,
+    top: cardY.value,
+    width: cardW.value,
+    height: cardH.value,
+    borderRadius: cardRadius.value,
+    opacity: cardOpacity.value,
+    shadowOpacity: cardShadowOpacity.value,
+    elevation: cardShadowOpacity.value * 18,
+    transform: [
+      { translateX: cardTranslateX.value },
+      { translateY: cardTranslateY.value },
+      { scale: cardScale.value },
+    ],
+  }));
+
+  const cardClipAnimatedStyle = useAnimatedStyle(() => ({
+    borderRadius: cardRadius.value,
+  }));
+
+  const pillsAnimatedStyle = useAnimatedStyle(() => ({
+    opacity: pillsOpacity.value,
+    transform: [{ translateY: pillsTranslateY.value }],
+  }));
+
+  const liquidAnimatedStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: liquidTranslateX.value }],
+  }));
+
   if (!capture) {
     return null;
   }
-
-  const flyCardOpacity = flyFadeProgress.interpolate({
-    inputRange: [0, 0.75, 1],
-    outputRange: [1, 1, 0],
-  });
 
   return (
     <View style={[StyleSheet.absoluteFill, styles.container]}>
       {/* Blurred captured photo backdrop + obsidian scrim */}
       <Animated.View
         pointerEvents="none"
-        style={[StyleSheet.absoluteFill, { opacity: backdropOpacity }]}
+        style={[StyleSheet.absoluteFill, backdropAnimatedStyle]}
       >
         <Image
           source={{ uri: capture.localUri }}
@@ -328,42 +481,27 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
         <View style={[StyleSheet.absoluteFill, styles.scrim]} />
       </Animated.View>
 
-      {/* Centered 3:4 borderless rounded photo frame */}
-      <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.frameStage]}>
-        <Animated.View
-          style={[
-            styles.frameShadow,
-            {
-              width: frameWidth,
-              height: frameHeight,
-              opacity: isFlyingOut ? flyCardOpacity : cardOpacity,
-              transform: [
-                { translateX: cardTranslateX },
-                { translateY: cardTranslateY },
-                { scale: cardScale },
-              ],
-            },
-          ]}
-        >
-          <View style={styles.frameClip}>
-            <Image
-              source={{ uri: capture.localUri }}
-              style={styles.previewImage}
-              resizeMode="cover"
-            />
-          </View>
+      {/* Single continuous floating photo layer */}
+      <Animated.View
+        pointerEvents="none"
+        style={[styles.floatingCard, cardAnimatedStyle]}
+      >
+        <Animated.View style={[styles.floatingCardClip, cardClipAnimatedStyle]}>
+          <Image
+            source={{ uri: capture.localUri }}
+            onLoad={handlePreviewImageLoad}
+            style={styles.previewImage}
+            resizeMode="cover"
+          />
         </Animated.View>
-      </View>
+      </Animated.View>
 
       {/* 3D Convex Liquid-Glass Cancel / Done Pills */}
       <Animated.View
         style={[
           styles.actionsDock,
-          {
-            paddingBottom: insets.bottom + spacing.gutterXl,
-            opacity: pillsOpacity,
-            transform: [{ translateY: pillsTranslateY }],
-          },
+          { paddingBottom: insets.bottom + spacing.gutterXl },
+          pillsAnimatedStyle,
         ]}
       >
         <View style={styles.actionsRow}>
@@ -413,10 +551,8 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
                 pointerEvents="none"
                 style={[
                   styles.liquidCapsuleWrap,
-                  {
-                    width: pillWidth,
-                    transform: [{ translateX: liquidTranslateX }],
-                  },
+                  { width: pillWidth },
+                  liquidAnimatedStyle,
                 ]}
               >
                 <Image
@@ -446,21 +582,16 @@ const styles = StyleSheet.create({
   scrim: {
     backgroundColor: 'rgba(10, 13, 18, 0.65)',
   },
-  frameStage: {
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  frameShadow: {
+  floatingCard: {
+    position: 'absolute',
     shadowColor: '#000000',
     shadowOffset: { width: 0, height: 18 },
-    shadowOpacity: 0.68,
     shadowRadius: 28,
-    elevation: 14,
   },
-  frameClip: {
+  floatingCardClip: {
     flex: 1,
     width: '100%',
-    borderRadius: radii.xl,
+    height: '100%',
     overflow: 'hidden',
     backgroundColor: '#10151E',
   },
