@@ -45,3 +45,7 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# design reference HTML snapshots (keep PNGs and docs)
+design-reference/**/*.html
+
