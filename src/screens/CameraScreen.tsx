@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Animated,
+  Easing,
   Pressable,
   StyleSheet,
   Text,
@@ -54,6 +56,8 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
 
   const cameraRef = useRef<CameraView | null>(null);
   const timerHandleRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const shutterRingFillAnim = useRef(new Animated.Value(0)).current;
+  const cloudPulseAnim = useRef(new Animated.Value(1)).current;
   const darkTheme = getTheme('dark');
 
   const [facing, setFacing] = useState<CameraType>('back');
@@ -75,6 +79,44 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
     setCountdownRemaining(null);
     setIsCapturing(false);
   }, []);
+
+  const triggerShutterRingFill = useCallback(() => {
+    shutterRingFillAnim.stopAnimation();
+    shutterRingFillAnim.setValue(0);
+    Animated.sequence([
+      Animated.timing(shutterRingFillAnim, {
+        toValue: 0.92,
+        duration: 110,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(shutterRingFillAnim, {
+        toValue: 0,
+        duration: 220,
+        easing: Easing.inOut(Easing.cubic),
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, [shutterRingFillAnim]);
+
+  const triggerCloudPulse = useCallback(() => {
+    cloudPulseAnim.stopAnimation();
+    cloudPulseAnim.setValue(1);
+    Animated.sequence([
+      Animated.timing(cloudPulseAnim, {
+        toValue: 1.18,
+        duration: 110,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(cloudPulseAnim, {
+        toValue: 1,
+        duration: 130,
+        easing: Easing.inOut(Easing.cubic),
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, [cloudPulseAnim]);
 
   useEffect(() => {
     return () => {
@@ -119,6 +161,8 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
     }
 
     setCaptureError(null);
+    triggerShutterRingFill();
+
     try {
       const photo = await cameraRef.current.takePictureAsync({
         quality: 1,
@@ -137,7 +181,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
       setIsCapturing(false);
       setCountdownRemaining(null);
     }
-  }, [cameraReady, pendingCapture]);
+  }, [cameraReady, pendingCapture, triggerShutterRingFill]);
 
   const handleShutterPress = useCallback(() => {
     if (countdownRemaining !== null) {
@@ -356,18 +400,20 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
         ]}
       >
         <View style={styles.bottomBar}>
-          <GlassButton
-            themeMode="dark"
-            variant="icon"
-            accessibilityLabel="Open Temporary Cache Grid"
-            onPress={() => {
-              setShowStatusTooltip(false);
-              navigation.navigate('TempCacheGrid');
-            }}
-            style={styles.sideControlButton}
-          >
-            <Ionicons name="cloud-outline" size={21} color={brandColors.glassWhite} />
-          </GlassButton>
+          <Animated.View style={{ transform: [{ scale: cloudPulseAnim }] }}>
+            <GlassButton
+              themeMode="dark"
+              variant="icon"
+              accessibilityLabel="Open Temporary Cache Grid"
+              onPress={() => {
+                setShowStatusTooltip(false);
+                navigation.navigate('TempCacheGrid');
+              }}
+              style={styles.sideControlButton}
+            >
+              <Ionicons name="cloud-outline" size={21} color={brandColors.glassWhite} />
+            </GlassButton>
+          </Animated.View>
 
           <Pressable
             accessibilityRole="button"
@@ -377,10 +423,9 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
             accessibilityState={{ disabled: shutterDisabled }}
             disabled={shutterDisabled}
             onPress={handleShutterPress}
-            style={({ pressed }) => [
+            style={[
               styles.shutterOuter,
               shutterDisabled && styles.shutterDisabled,
-              pressed && !shutterDisabled && styles.shutterPressed,
             ]}
           >
             <View pointerEvents="none" style={styles.shutterTickRing}>
@@ -396,6 +441,13 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
                 </View>
               ))}
             </View>
+            <Animated.View
+              pointerEvents="none"
+              style={[
+                styles.shutterRingFill,
+                { opacity: shutterRingFillAnim },
+              ]}
+            />
             <View style={styles.shutterInner}>
               <View style={styles.shutterInnerRing} />
             </View>
@@ -418,6 +470,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
         capture={pendingCapture}
         onCancelled={handleConfirmationCancelled}
         onAccepted={handleConfirmationAccepted}
+        onFlyToCloudLanding={triggerCloudPulse}
       />
     </View>
   );
@@ -558,6 +611,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
+    overflow: 'hidden',
   },
   shutterTickRing: {
     ...StyleSheet.absoluteFill,
@@ -577,6 +631,11 @@ const styles = StyleSheet.create({
     borderRadius: 1,
     backgroundColor: 'rgba(255, 255, 255, 0.34)',
   },
+  shutterRingFill: {
+    ...StyleSheet.absoluteFill,
+    borderRadius: 40,
+    backgroundColor: '#FFFFFF',
+  },
   shutterInner: {
     width: 60,
     height: 60,
@@ -586,6 +645,7 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(255, 255, 255, 0.95)',
     alignItems: 'center',
     justifyContent: 'center',
+    zIndex: 1,
   },
   shutterInnerRing: {
     width: 50,
@@ -596,8 +656,5 @@ const styles = StyleSheet.create({
   },
   shutterDisabled: {
     opacity: 0.45,
-  },
-  shutterPressed: {
-    transform: [{ scale: 0.94 }],
   },
 });

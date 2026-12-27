@@ -11,7 +11,7 @@ interface StatusDotProps {
 }
 
 /**
- * Unwrapped top-right camera status dot.
+ * Bare, crisp top-right camera status dot.
  * Priority:
  * - Blue: waiting or uploading photo count > 0
  * - Red: unpaired or server unreachable with 0 pending uploads
@@ -23,12 +23,6 @@ export const StatusDot: React.FC<StatusDotProps> = ({
   accessibilityLabel = 'Sync and connection status',
 }) => {
   const color = statusDotColors[state];
-  const haloColor =
-    state === 'blue'
-      ? 'rgba(126, 182, 255, 0.28)'
-      : state === 'red'
-      ? 'rgba(194, 109, 109, 0.28)'
-      : 'rgba(78, 159, 118, 0.28)';
 
   return (
     <Pressable
@@ -41,9 +35,7 @@ export const StatusDot: React.FC<StatusDotProps> = ({
         { opacity: pressed ? 0.72 : 1 },
       ]}
     >
-      <View style={[styles.halo, { backgroundColor: haloColor }]}>
-        <View style={[styles.dot, { backgroundColor: color }]} />
-      </View>
+      <View style={[styles.dot, { backgroundColor: color }]} />
     </Pressable>
   );
 };
@@ -55,16 +47,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  halo: {
-    width: 14,
-    height: 14,
-    borderRadius: 7,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   dot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
   },
 });
