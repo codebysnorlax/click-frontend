@@ -2,6 +2,7 @@ import React, { ComponentRef, useCallback, useEffect, useMemo, useRef, useState 
 import {
   Animated,
   Easing,
+  LayoutChangeEvent,
   Pressable,
   StyleSheet,
   Text,
@@ -59,7 +60,9 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   const [permission, requestPermission] = useCameraPermissions();
 
   const cameraRef = useRef<CameraView | null>(null);
+  const rootRef = useRef<ComponentRef<typeof View> | null>(null);
   const viewfinderRef = useRef<ComponentRef<typeof View> | null>(null);
+  const rootSizeRef = useRef<{ width: number; height: number } | null>(null);
   const timerHandleRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const captureLockRef = useRef<boolean>(false);
 
@@ -78,7 +81,6 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   const [countdownRemaining, setCountdownRemaining] = useState<number | null>(null);
   const [showStatusTooltip, setShowStatusTooltip] = useState(false);
   const [pendingCapture, setPendingCapture] = useState<PendingCapture | null>(null);
-  const [isOverlayImageReady, setIsOverlayImageReady] = useState(false);
   const [captureError, setCaptureError] = useState<string | null>(null);
 
   const cancelActiveCountdown = useCallback(() => {
@@ -199,28 +201,44 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
     }
   }, [aspectRatio, screenHeight, screenWidth]);
 
+  const handleRootLayout = useCallback((event: LayoutChangeEvent) => {
+    const { width, height } = event.nativeEvent.layout;
+    if (width > 0 && height > 0) {
+      rootSizeRef.current = { width, height };
+    }
+  }, []);
+
   const measureViewfinderRect = useCallback((): Promise<SourceRect> => {
+    const rootWidth = rootSizeRef.current?.width ?? screenWidth;
+    const rootHeight = rootSizeRef.current?.height ?? screenHeight;
     const fallback: SourceRect = {
-      x: (screenWidth - viewfinderDimensions.width) / 2,
-      y: (screenHeight - viewfinderDimensions.height) / 2,
+      x: (rootWidth - viewfinderDimensions.width) / 2,
+      y: (rootHeight - viewfinderDimensions.height) / 2,
       width: viewfinderDimensions.width,
       height: viewfinderDimensions.height,
     };
 
     return new Promise((resolve) => {
       const node = viewfinderRef.current;
-      if (!node || typeof node.measureInWindow !== 'function') {
+      const rootNode = rootRef.current;
+      if (!node || !rootNode || typeof node.measureLayout !== 'function') {
         resolve(fallback);
         return;
       }
 
-      node.measureInWindow((x, y, width, height) => {
-        if (width > 0 && height > 0) {
-          resolve({ x, y, width, height });
-        } else {
+      node.measureLayout(
+        rootNode,
+        (x, y, width, height) => {
+          if (width > 0 && height > 0) {
+            resolve({ x, y, width, height });
+          } else {
+            resolve(fallback);
+          }
+        },
+        () => {
           resolve(fallback);
         }
-      });
+      );
     });
   }, [
     screenHeight,
@@ -237,7 +255,8 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
     }
 
     setCaptureError(null);
-    const sourceRectPromise = measureViewfinderRect();
+    // Measure un-recoiled viewfinder relative to rootRef before starting recoil scale
+    const sourceRect = await measureViewfinderRect();
     triggerShutterEffects();
 
     try {
@@ -252,12 +271,8 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
         return;
       }
 
-      const [sourceRect, tempFile] = await Promise.all([
-        sourceRectPromise,
-        moveCaptureToTemp(photo.uri),
-      ]);
+      const tempFile = await moveCaptureToTemp(photo.uri);
 
-      setIsOverlayImageReady(false);
       setPendingCapture({
         ...tempFile,
         sourceRect,
@@ -323,15 +338,10 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
     timerSeconds,
   ]);
 
-  const handleOverlayImageReady = useCallback(() => {
-    setIsOverlayImageReady(true);
-  }, []);
-
   const handleConfirmationCancelled = useCallback(
     (capture: PendingCapture) => {
       deleteTempFile(capture.localUri);
       setPendingCapture(null);
-      setIsOverlayImageReady(false);
       captureLockRef.current = false;
       restoreViewfinder();
     },
@@ -341,7 +351,6 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   const handleConfirmationAccepted = useCallback(
     async (capture: PendingCapture) => {
       setPendingCapture(null);
-      setIsOverlayImageReady(false);
       captureLockRef.current = false;
       restoreViewfinder();
 
@@ -406,7 +415,12 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   }
 
   return (
-    <View style={styles.root}>
+    <View
+      ref={rootRef}
+      collapsable={false}
+      onLayout={handleRootLayout}
+      style={styles.root}
+    >
       {isFocused ? <StatusBar style="light" /> : null}
 
       {/* Vertically centered viewfinder container on #0A0D12 obsidian canvas */}
@@ -414,7 +428,6 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
         <Animated.View
           style={{
             transform: [{ scale: viewfinderRecoilScale }],
-            opacity: pendingCapture && isOverlayImageReady ? 0 : 1,
           }}
         >
           <View
@@ -426,6 +439,8 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
               ref={cameraRef}
               style={StyleSheet.absoluteFill}
               facing={facing}
+              mirror={facing === 'front'}
+              animateShutter={false}
               flash={flashMode}
               ratio={mapAspectToCameraRatio(aspectRatio)}
               mode="picture"
@@ -599,7 +614,6 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
       {/* Single continuous physical photo extraction & 5s confirmation layer */}
       <ConfirmationOverlay
         capture={pendingCapture}
-        onImageReady={handleOverlayImageReady}
         onCancelled={handleConfirmationCancelled}
         onAccepted={handleConfirmationAccepted}
         onFlyToCloudLanding={triggerCloudPulse}
