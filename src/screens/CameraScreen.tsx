@@ -67,8 +67,6 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   const captureLockRef = useRef<boolean>(false);
 
   const shutterRingFillAnim = useRef(new Animated.Value(0)).current;
-  const shutterFlashOpacity = useRef(new Animated.Value(0)).current;
-  const viewfinderRecoilScale = useRef(new Animated.Value(1)).current;
   const cloudPulseAnim = useRef(new Animated.Value(1)).current;
   const darkTheme = getTheme('dark');
 
@@ -110,41 +108,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
         useNativeDriver: true,
       }),
     ]).start();
-
-    shutterFlashOpacity.stopAnimation();
-    shutterFlashOpacity.setValue(0);
-    Animated.sequence([
-      Animated.timing(shutterFlashOpacity, {
-        toValue: 0.78,
-        duration: 25,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(shutterFlashOpacity, {
-        toValue: 0,
-        duration: 40,
-        easing: Easing.in(Easing.cubic),
-        useNativeDriver: true,
-      }),
-    ]).start();
-
-    viewfinderRecoilScale.stopAnimation();
-    Animated.timing(viewfinderRecoilScale, {
-      toValue: 0.975,
-      duration: 60,
-      easing: Easing.out(Easing.cubic),
-      useNativeDriver: true,
-    }).start();
-  }, [shutterFlashOpacity, shutterRingFillAnim, viewfinderRecoilScale]);
-
-  const restoreViewfinder = useCallback(() => {
-    Animated.timing(viewfinderRecoilScale, {
-      toValue: 1,
-      duration: 160,
-      easing: Easing.out(Easing.cubic),
-      useNativeDriver: true,
-    }).start();
-  }, [viewfinderRecoilScale]);
+  }, [shutterRingFillAnim]);
 
   const triggerCloudPulse = useCallback(() => {
     cloudPulseAnim.stopAnimation();
@@ -255,7 +219,6 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
     }
 
     setCaptureError(null);
-    // Measure un-recoiled viewfinder relative to rootRef before starting recoil scale
     const sourceRect = await measureViewfinderRect();
     triggerShutterEffects();
 
@@ -263,10 +226,10 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
       const photo = await cameraRef.current.takePictureAsync({
         quality: 1,
         skipProcessing: false,
+        shutterSound: false,
       });
       if (!photo?.uri) {
         captureLockRef.current = false;
-        restoreViewfinder();
         setCaptureError('Capture failed — no image returned');
         return;
       }
@@ -281,7 +244,6 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
       });
     } catch (err) {
       captureLockRef.current = false;
-      restoreViewfinder();
       setCaptureError(err instanceof Error ? err.message : 'Unable to capture photo');
     } finally {
       setIsCapturing(false);
@@ -291,7 +253,6 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
     cameraReady,
     measureViewfinderRect,
     pendingCapture,
-    restoreViewfinder,
     triggerShutterEffects,
   ]);
 
@@ -338,28 +299,23 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
     timerSeconds,
   ]);
 
-  const handleConfirmationCancelled = useCallback(
-    (capture: PendingCapture) => {
-      deleteTempFile(capture.localUri);
-      setPendingCapture(null);
-      captureLockRef.current = false;
-      restoreViewfinder();
-    },
-    [restoreViewfinder]
-  );
+  const handleConfirmationCancelled = useCallback((capture: PendingCapture) => {
+    deleteTempFile(capture.localUri);
+    setPendingCapture(null);
+    captureLockRef.current = false;
+  }, []);
 
   const handleConfirmationAccepted = useCallback(
     async (capture: PendingCapture) => {
       setPendingCapture(null);
       captureLockRef.current = false;
-      restoreViewfinder();
 
       const result = await acceptCapturedPhoto(capture);
       if (result.galleryError) {
         setCaptureError(result.galleryError);
       }
     },
-    [acceptCapturedPhoto, restoreViewfinder]
+    [acceptCapturedPhoto]
   );
 
   const toggleFacing = useCallback(() => {
@@ -425,37 +381,23 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
 
       {/* Vertically centered viewfinder container on #0A0D12 obsidian canvas */}
       <View style={styles.viewfinderStage}>
-        <Animated.View
-          style={{
-            transform: [{ scale: viewfinderRecoilScale }],
-          }}
+        <View
+          ref={viewfinderRef}
+          collapsable={false}
+          style={[styles.viewfinderFrame, viewfinderDimensions]}
         >
-          <View
-            ref={viewfinderRef}
-            collapsable={false}
-            style={[styles.viewfinderFrame, viewfinderDimensions]}
-          >
-            <CameraView
-              ref={cameraRef}
-              style={StyleSheet.absoluteFill}
-              facing={facing}
-              mirror={facing === 'front'}
-              animateShutter={false}
-              flash={flashMode}
-              ratio={mapAspectToCameraRatio(aspectRatio)}
-              mode="picture"
-              onCameraReady={() => setCameraReady(true)}
-            />
-            <Animated.View
-              pointerEvents="none"
-              style={[
-                StyleSheet.absoluteFill,
-                styles.shutterFlash,
-                { opacity: shutterFlashOpacity },
-              ]}
-            />
-          </View>
-        </Animated.View>
+          <CameraView
+            ref={cameraRef}
+            style={StyleSheet.absoluteFill}
+            facing={facing}
+            mirror={facing === 'front'}
+            animateShutter={false}
+            flash={flashMode}
+            ratio={mapAspectToCameraRatio(aspectRatio)}
+            mode="picture"
+            onCameraReady={() => setCameraReady(true)}
+          />
+        </View>
       </View>
 
       {/* Subtle top and bottom scrims behind controls */}
@@ -635,9 +577,6 @@ const styles = StyleSheet.create({
   viewfinderFrame: {
     overflow: 'hidden',
     backgroundColor: brandColors.obsidian,
-  },
-  shutterFlash: {
-    backgroundColor: '#FFFFFF',
   },
   topScrim: {
     position: 'absolute',
