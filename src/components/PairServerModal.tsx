@@ -82,7 +82,9 @@ export const PairServerModal: React.FC<PairServerModalProps> = ({
     if (result.ok) {
       onClose();
     } else {
-      setErrorMessage(result.error || 'Unable to pair with server');
+      setErrorMessage(
+        result.error || "Couldn't pair with the server. Check your details and try again."
+      );
     }
   };
 
@@ -97,7 +99,7 @@ export const PairServerModal: React.FC<PairServerModalProps> = ({
       />
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel="Dismiss pairing dialog"
+        accessibilityLabel="Close pairing dialog"
         onPress={() => {
           if (!isSubmitting) onClose();
         }}
@@ -133,13 +135,13 @@ export const PairServerModal: React.FC<PairServerModalProps> = ({
                 </Text>
               </View>
               <Text style={[typography.bodySm, { color: theme.onSurfaceVariant, marginTop: 4 }]}>
-                Connect or re-pair with your Click host.
+                Pair this device with your Click server.
               </Text>
             </View>
 
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Close Pair Server"
+              accessibilityLabel="Close"
               disabled={isSubmitting}
               onPress={onClose}
               hitSlop={10}
@@ -241,7 +243,7 @@ export const PairServerModal: React.FC<PairServerModalProps> = ({
           <View style={styles.securityNote}>
             <Ionicons name="shield-checkmark-outline" size={15} color={brandColors.syncSage} />
             <Text style={[typography.bodySm, { color: theme.onSurfaceVariant, flex: 1 }]}>
-              Device token stored securely in Android Keystore
+              Your device token is stored securely in Android Keystore.
             </Text>
           </View>
 
@@ -259,7 +261,7 @@ export const PairServerModal: React.FC<PairServerModalProps> = ({
               themeMode={themeMode}
               blurTarget={blurTarget}
               variant="primary"
-              title="Connect"
+              title="Pair"
               loading={isSubmitting}
               onPress={() => {
                 void handleConnect();

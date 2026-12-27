@@ -44,18 +44,44 @@ export function normalizeServerUrl(rawUrl: string): string | null {
   return trimmed;
 }
 
+const UNCONFIGURED_URL_ERROR = 'Enter a server URL to connect.';
+
+function formatHttpStatusError(status: number): string {
+  if (status === 401 || status === 403) {
+    return 'Authentication failed. Check your pairing status or code.';
+  }
+  if (status === 404) {
+    return 'Server endpoint not found. Check your server URL.';
+  }
+  if (status >= 500) {
+    return `Server error (${status}). Try again shortly.`;
+  }
+  return `Request failed (HTTP ${status}).`;
+}
+
+function formatNetworkError(err: unknown, fallback: string): string {
+  if (err instanceof Error) {
+    const message = err.message.trim();
+    if (!message || /^network request failed$/i.test(message)) {
+      return fallback;
+    }
+    return /[.!?]$/.test(message) ? message : `${message}.`;
+  }
+  return fallback;
+}
+
 async function parseErrorMessage(response: Response): Promise<string> {
   try {
     const text = await response.text();
-    if (!text) return `HTTP ${response.status}`;
+    if (!text) return formatHttpStatusError(response.status);
     try {
       const parsed = JSON.parse(text) as { error?: string; message?: string };
-      return parsed.error || parsed.message || `HTTP ${response.status}`;
+      return parsed.error || parsed.message || formatHttpStatusError(response.status);
     } catch {
-      return text.slice(0, 180);
+      return text.trim().slice(0, 180) || formatHttpStatusError(response.status);
     }
   } catch {
-    return `HTTP ${response.status}`;
+    return formatHttpStatusError(response.status);
   }
 }
 
@@ -89,7 +115,7 @@ async function executeJsonRequest<T>(
         ok: false,
         code: 'INVALID_RESPONSE',
         status: response.status,
-        error: 'Empty JSON response from server',
+        error: 'The server sent an empty response.',
       };
     }
 
@@ -105,7 +131,7 @@ async function executeJsonRequest<T>(
         ok: false,
         code: 'INVALID_RESPONSE',
         status: response.status,
-        error: 'Invalid JSON response from server',
+        error: 'The server sent an invalid response.',
       };
     }
   } catch (err) {
@@ -113,13 +139,16 @@ async function executeJsonRequest<T>(
       return {
         ok: false,
         code: 'TIMEOUT',
-        error: 'Request timed out — server unreachable',
+        error: 'Connection timed out. Make sure the server is running and reachable.',
       };
     }
     return {
       ok: false,
       code: 'NETWORK',
-      error: err instanceof Error ? err.message : 'Not connected — server unreachable',
+      error: formatNetworkError(
+        err,
+        "Couldn't reach the server. Check your connection and server URL."
+      ),
     };
   } finally {
     clearTimeout(timeoutId);
@@ -134,14 +163,14 @@ export async function pairDevice(
     return {
       ok: false,
       code: 'UNCONFIGURED',
-      error: 'Enter a valid http:// or https:// Server URL',
+      error: 'Enter a valid server URL starting with http:// or https://.',
     };
   }
   if (!req.pairingCode.trim()) {
     return {
       ok: false,
       code: 'UNCONFIGURED',
-      error: 'One-time Pairing Code is required',
+      error: 'Enter your one-time pairing code.',
     };
   }
 
@@ -167,7 +196,7 @@ export async function pairDevice(
         ok: false,
         code: 'INVALID_RESPONSE',
         status: result.status,
-        error: 'Server response missing device token',
+        error: "Pairing failed because the server didn't return a device token. Try again.",
       };
     }
     await setDeviceToken(result.data.deviceToken);
@@ -184,7 +213,7 @@ export async function getDeviceMe(
     return {
       ok: false,
       code: 'UNCONFIGURED',
-      error: 'Server URL not configured',
+      error: UNCONFIGURED_URL_ERROR,
     };
   }
 
@@ -193,7 +222,7 @@ export async function getDeviceMe(
     return {
       ok: false,
       code: 'NO_TOKEN',
-      error: 'Device not paired — pair with your server first',
+      error: "This device isn't paired yet. Pair it in Security settings.",
     };
   }
 
@@ -218,7 +247,7 @@ export async function rotateDeviceToken(
     return {
       ok: false,
       code: 'UNCONFIGURED',
-      error: 'Server URL not configured',
+      error: UNCONFIGURED_URL_ERROR,
     };
   }
 
@@ -227,7 +256,7 @@ export async function rotateDeviceToken(
     return {
       ok: false,
       code: 'NO_TOKEN',
-      error: 'Device not paired — no active token to rotate',
+      error: 'No active device token found. Pair this device again.',
     };
   }
 
@@ -249,7 +278,7 @@ export async function rotateDeviceToken(
         ok: false,
         code: 'INVALID_RESPONSE',
         status: result.status,
-        error: 'Server response missing rotated device token',
+        error: "Couldn't rotate the token because the server didn't return a new one. Try again.",
       };
     }
     await setDeviceToken(result.data.deviceToken);
@@ -258,16 +287,20 @@ export async function rotateDeviceToken(
   return result;
 }
 
-export async function initiateUpload(
-  serverUrl: string,
-  payload: UploadInitiateRequest
-): Promise<ApiResult<UploadInitiateResponse>> {
+const UNPAIRED_DEVICE_ERROR = "This device isn't paired with a server.";
+
+async function resolveUploadAuth(
+  serverUrl: string
+): Promise<
+  | { ok: true; baseUrl: string; token: string }
+  | { ok: false; code: 'UNCONFIGURED' | 'NO_TOKEN'; error: string }
+> {
   const baseUrl = normalizeServerUrl(serverUrl);
   if (!baseUrl) {
     return {
       ok: false,
       code: 'UNCONFIGURED',
-      error: 'Server URL not configured',
+      error: UNCONFIGURED_URL_ERROR,
     };
   }
 
@@ -276,18 +309,30 @@ export async function initiateUpload(
     return {
       ok: false,
       code: 'NO_TOKEN',
-      error: 'Device not paired',
+      error: UNPAIRED_DEVICE_ERROR,
     };
   }
 
+  return { ok: true, baseUrl, token };
+}
+
+export async function initiateUpload(
+  serverUrl: string,
+  payload: UploadInitiateRequest
+): Promise<ApiResult<UploadInitiateResponse>> {
+  const auth = await resolveUploadAuth(serverUrl);
+  if (!auth.ok) {
+    return auth;
+  }
+
   return executeJsonRequest<UploadInitiateResponse>(
-    `${baseUrl}/api/v1/uploads/initiate`,
+    `${auth.baseUrl}/api/v1/uploads/initiate`,
     {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
-        Authorization: `Bearer ${token}`,
+        Authorization: `Bearer ${auth.token}`,
       },
       body: JSON.stringify(payload),
     },
@@ -302,22 +347,9 @@ export async function uploadContent(
   sha256: string,
   contentType = 'image/jpeg'
 ): Promise<ApiResult<UploadStatusResponse>> {
-  const baseUrl = normalizeServerUrl(serverUrl);
-  if (!baseUrl) {
-    return {
-      ok: false,
-      code: 'UNCONFIGURED',
-      error: 'Server URL not configured',
-    };
-  }
-
-  const token = await getDeviceToken();
-  if (!token) {
-    return {
-      ok: false,
-      code: 'NO_TOKEN',
-      error: 'Device not paired',
-    };
+  const auth = await resolveUploadAuth(serverUrl);
+  if (!auth.ok) {
+    return auth;
   }
 
   const controller = new AbortController();
@@ -329,20 +361,20 @@ export async function uploadContent(
       return {
         ok: false,
         code: 'NETWORK',
-        error: 'Local temporary photo file missing',
+        error: 'This photo is no longer in local storage.',
       };
     }
 
     const bodyBuffer = await file.arrayBuffer();
     const response = await fetch(
-      `${baseUrl}/api/v1/uploads/${encodeURIComponent(uploadId)}/content`,
+      `${auth.baseUrl}/api/v1/uploads/${encodeURIComponent(uploadId)}/content`,
       {
         method: 'PUT',
         headers: {
           'Content-Type': contentType,
           'X-Content-SHA256': sha256,
           Accept: 'application/json',
-          Authorization: `Bearer ${token}`,
+          Authorization: `Bearer ${auth.token}`,
         },
         body: bodyBuffer,
         signal: controller.signal,
@@ -394,13 +426,13 @@ export async function uploadContent(
       return {
         ok: false,
         code: 'TIMEOUT',
-        error: 'Upload timed out',
+        error: 'Upload timed out. Check your connection.',
       };
     }
     return {
       ok: false,
       code: 'NETWORK',
-      error: err instanceof Error ? err.message : 'Upload failed — network unreachable',
+      error: formatNetworkError(err, "Upload failed. Couldn't reach the server."),
     };
   } finally {
     clearTimeout(timeoutId);
@@ -411,31 +443,18 @@ export async function getUploadStatus(
   serverUrl: string,
   uploadId: string
 ): Promise<ApiResult<UploadStatusResponse>> {
-  const baseUrl = normalizeServerUrl(serverUrl);
-  if (!baseUrl) {
-    return {
-      ok: false,
-      code: 'UNCONFIGURED',
-      error: 'Server URL not configured',
-    };
-  }
-
-  const token = await getDeviceToken();
-  if (!token) {
-    return {
-      ok: false,
-      code: 'NO_TOKEN',
-      error: 'Device not paired',
-    };
+  const auth = await resolveUploadAuth(serverUrl);
+  if (!auth.ok) {
+    return auth;
   }
 
   return executeJsonRequest<UploadStatusResponse>(
-    `${baseUrl}/api/v1/uploads/${encodeURIComponent(uploadId)}`,
+    `${auth.baseUrl}/api/v1/uploads/${encodeURIComponent(uploadId)}`,
     {
       method: 'GET',
       headers: {
         Accept: 'application/json',
-        Authorization: `Bearer ${token}`,
+        Authorization: `Bearer ${auth.token}`,
       },
     },
     METADATA_TIMEOUT_MS

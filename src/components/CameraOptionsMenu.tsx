@@ -98,7 +98,7 @@ export const CameraOptionsMenu: React.FC<CameraOptionsMenuProps> = ({
           <View style={styles.row}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Aspect ratio options"
+              accessibilityLabel="Aspect ratio"
               onPress={() => toggleSubMenu('aspect')}
               hitSlop={8}
               style={({ pressed }) => [styles.iconButton, pressed && styles.pressed]}
@@ -147,7 +147,7 @@ export const CameraOptionsMenu: React.FC<CameraOptionsMenuProps> = ({
           <View style={styles.row}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Capture timer options"
+              accessibilityLabel="Timer"
               onPress={() => toggleSubMenu('timer')}
               hitSlop={8}
               style={({ pressed }) => [styles.iconButton, pressed && styles.pressed]}
@@ -200,7 +200,7 @@ export const CameraOptionsMenu: React.FC<CameraOptionsMenuProps> = ({
           <View style={styles.row}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Flash mode options"
+              accessibilityLabel="Flash mode"
               onPress={() => toggleSubMenu('flash')}
               hitSlop={8}
               style={({ pressed }) => [styles.iconButton, pressed && styles.pressed]}

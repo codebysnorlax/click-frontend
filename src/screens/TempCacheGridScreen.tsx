@@ -267,19 +267,23 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
       if (clearedCount === 0 && protectedCount > 0) {
         setNotice(
           `${protectedCount} pending ${
-            protectedCount === 1 ? 'photo' : 'photos'
-          } cannot be cleared before server verification`
+            protectedCount === 1
+              ? "photo can't be cleared until it's"
+              : "photos can't be cleared until they're"
+          } backed up.`
         );
       } else if (clearedCount > 0 && protectedCount > 0) {
         setNotice(
-          `Cleared ${clearedCount} verified; ${protectedCount} pending protected`
+          `Cleared ${clearedCount} backed-up ${
+            clearedCount === 1 ? 'photo' : 'photos'
+          }. Kept ${protectedCount} still pending.`
         );
       } else if (clearedCount > 0) {
         setNotice(
-          `Cleared ${clearedCount} verified ${clearedCount === 1 ? 'photo' : 'photos'}`
+          `Cleared ${clearedCount} backed-up ${clearedCount === 1 ? 'photo' : 'photos'}.`
         );
       } else {
-        setNotice('No verified cache leftovers to clear');
+        setNotice('No backed-up photos to clear.');
       }
     } finally {
       setIsClearing(false);
@@ -300,7 +304,11 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
       const { deletedCount } = await forceClearAllCache();
       setSelectedIds(new Set());
       redLiquidTranslateX.value = -dockWidth;
-      setNotice(`Force erased all ${deletedCount} cached photos`);
+      setNotice(
+        deletedCount === 0
+          ? 'No cached photos to delete.'
+          : `Deleted ${deletedCount} ${deletedCount === 1 ? 'photo' : 'photos'} from this device.`
+      );
     } finally {
       setIsClearing(false);
     }
@@ -432,7 +440,7 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
       try {
         const available = await Sharing.isAvailableAsync();
         if (!available) {
-          setNotice('Sharing is not available on this device');
+          setNotice("Sharing isn't supported on this device.");
           return;
         }
 
@@ -449,8 +457,12 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
             });
           }
         }
-      } catch (err) {
-        setNotice(err instanceof Error ? err.message : 'Unable to share photo');
+      } catch {
+        setNotice(
+          `Couldn't share ${
+            selectedPhotos.length === 1 ? 'this photo' : 'these photos'
+          }. Try again.`
+        );
       } finally {
         setIsActionBusy(false);
       }
@@ -467,15 +479,26 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
       (item) => item.status !== 'SERVER_VERIFIED' && item.status !== 'COMPLETED'
     ).length;
 
-    const title = `Delete ${count} ${count === 1 ? 'photo' : 'photos'}?`;
-    const message =
-      unsyncedCount > 0
-        ? `${unsyncedCount} of these ${
-            unsyncedCount === 1 ? 'photo is' : 'photos are'
-          } NOT yet backed up to your server. Deleting will permanently remove ${
-            unsyncedCount === 1 ? 'it' : 'them'
-          } from this device.`
-        : 'These photos are already backed up on your server. Remove local cached copies from this device?';
+    const title = `Delete ${count === 1 ? 'this photo' : `${count} photos`}?`;
+    let message: string;
+    if (unsyncedCount > 0) {
+      if (count === 1) {
+        message =
+          "This photo hasn't been backed up yet. Deleting it permanently removes it from this device.";
+      } else if (unsyncedCount === count) {
+        message =
+          'None of these photos are backed up yet. Deleting them permanently removes them from this device.';
+      } else {
+        message = `${unsyncedCount} of these ${count} photos ${
+          unsyncedCount === 1 ? "hasn't" : "haven't"
+        } been backed up yet. Unbacked-up photos will be permanently deleted from this device.`;
+      }
+    } else {
+      message =
+        count === 1
+          ? 'This photo is backed up on your server. Deleting it only removes the local copy from this device.'
+          : 'These photos are backed up on your server. Deleting them only removes the local copies from this device.';
+    }
 
     const idsToDelete = selectedPhotos.map((item) => item.id);
 
@@ -492,7 +515,11 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
               const { deletedCount } = await deleteSelectedCachedPhotos(idsToDelete);
               setSelectedIds(new Set());
               setNotice(
-                `Deleted ${deletedCount} ${deletedCount === 1 ? 'photo' : 'photos'}`
+                deletedCount === 0
+                  ? 'Selected photos were already cleared.'
+                  : `Deleted ${deletedCount} ${
+                      deletedCount === 1 ? 'photo' : 'photos'
+                    } from this device.`
               );
             } finally {
               setIsClearing(false);
@@ -707,8 +734,8 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
             ]}
           >
             {isSelectionMode
-              ? 'Tap photos to select, share, or permanently delete'
-              : 'Removes from this device only, server backups stay safe'}
+              ? 'Tap photos to select, share, or delete.'
+              : 'Local copies only. Server backups stay safe.'}
           </Text>
         </View>
 
@@ -728,7 +755,7 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
                 { color: theme.onSurface, textAlign: 'center' },
               ]}
             >
-              No temporary photos cached
+              No cached photos
             </Text>
             <Text
               style={[
@@ -737,8 +764,8 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
                 { color: theme.onSurfaceVariant },
               ]}
             >
-              Accepted photos remain safely in Click&apos;s private cache until
-              your server returns SERVER_VERIFIED confirmation.
+              Photos stay in Click&apos;s private cache until your server
+              confirms they&apos;re backed up.
             </Text>
           </View>
         ) : (
@@ -772,8 +799,8 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
         {holdSecondsLeft !== null ? (
           <View style={styles.forceEraseWarningPill}>
             <Text style={[typography.bodySm, styles.forceEraseWarningText]}>
-              Hold {holdSecondsLeft}s — Force erasing ALL photos (including
-              unsynced)...
+              Hold {holdSecondsLeft}s to delete all local photos, including ones
+              not backed up.
             </Text>
           </View>
         ) : notice ? (
@@ -868,8 +895,8 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
               accessibilityRole="button"
               accessibilityLabel={
                 isSelectionMode
-                  ? 'Clear verified cache'
-                  : 'Clear verified cache, or hold 5 seconds to force erase all'
+                  ? 'Clear backed-up photos'
+                  : 'Clear backed-up photos, or hold for 5 seconds to delete all cached photos'
               }
               disabled={clearDisabled}
               onPress={

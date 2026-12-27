@@ -43,13 +43,13 @@ async function checkNetworkAllowed(
   try {
     const net = await Network.getNetworkStateAsync();
     if (!net.isConnected) {
-      return { allowed: false, reason: 'Offline — waiting for network' };
+      return { allowed: false, reason: 'Offline. Waiting for a network connection.' };
     }
     if (net.type === Network.NetworkStateType.WIFI && !settings.allowWifi) {
-      return { allowed: false, reason: 'Uploads over Wi-Fi disabled' };
+      return { allowed: false, reason: 'Wi-Fi uploads are turned off.' };
     }
     if (net.type === Network.NetworkStateType.CELLULAR && !settings.allowMobileData) {
-      return { allowed: false, reason: 'Uploads over Mobile Data disabled' };
+      return { allowed: false, reason: 'Mobile data uploads are turned off.' };
     }
     if (
       net.type !== Network.NetworkStateType.WIFI &&
@@ -57,11 +57,11 @@ async function checkNetworkAllowed(
       !settings.allowWifi &&
       !settings.allowMobileData
     ) {
-      return { allowed: false, reason: 'All upload networks disabled' };
+      return { allowed: false, reason: 'Uploads are turned off for all networks.' };
     }
     return { allowed: true };
   } catch {
-    return { allowed: false, reason: 'Unable to determine network state' };
+    return { allowed: false, reason: "Couldn't check network status." };
   }
 }
 
@@ -71,7 +71,7 @@ async function uploadSinglePhoto(
 ): Promise<{ stopBatch: boolean }> {
   if (!tempFileExists(photo.localUri)) {
     await updatePhotoStatus(photo.id, 'FAILED', {
-      errorMessage: 'Temporary file missing from click_temp/',
+      errorMessage: 'This photo is no longer in local storage.',
       incrementRetry: true,
     });
     return { stopBatch: false };
@@ -191,7 +191,7 @@ async function uploadSinglePhoto(
   } else {
     await updatePhotoStatus(photo.id, 'FAILED', {
       serverUploadId: uploadId,
-      errorMessage: statusError || 'Server has not confirmed SERVER_VERIFIED durable storage',
+      errorMessage: statusError || "The server hasn't confirmed this upload was saved yet.",
       incrementRetry: true,
     });
   }

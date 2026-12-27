@@ -2,6 +2,9 @@ import React, { useCallback, useRef, useState } from 'react';
 import {
   Image,
   Linking,
+  NativeScrollEvent,
+  NativeSyntheticEvent,
+  PanResponder,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -9,6 +12,11 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import Animated, {
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+} from 'react-native-reanimated';
 import { Feather, Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -106,11 +114,64 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
   const [pairModalOpen, setPairModalOpen] = useState(false);
   const [developerAvatarFailed, setDeveloperAvatarFailed] = useState(false);
 
+  const scrollYRef = useRef(0);
+  const pullDismissedRef = useRef(false);
+  const pairModalOpenRef = useRef(pairModalOpen);
+  pairModalOpenRef.current = pairModalOpen;
+  const pullTranslateY = useSharedValue(0);
+
   useFocusEffect(
     useCallback(() => {
+      pullDismissedRef.current = false;
+      pullTranslateY.value = 0;
       void refreshAll();
-    }, [refreshAll])
+    }, [pullTranslateY, refreshAll])
   );
+
+  const handleScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    scrollYRef.current = event.nativeEvent.contentOffset.y;
+  }, []);
+
+  const pullPanResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponderCapture: () => false,
+      onMoveShouldSetPanResponderCapture: (_evt, gestureState) => {
+        if (pairModalOpenRef.current || pullDismissedRef.current) {
+          return false;
+        }
+        return (
+          scrollYRef.current <= 2 &&
+          gestureState.dy > 8 &&
+          Math.abs(gestureState.dy) > Math.abs(gestureState.dx)
+        );
+      },
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderMove: (_evt, gestureState) => {
+        if (pullDismissedRef.current) return;
+        const dy = Math.max(0, gestureState.dy);
+        pullTranslateY.value = Math.min(52, dy * 0.32);
+
+        if ((dy >= 48 && gestureState.vy >= 0.45) || dy >= 120) {
+          pullDismissedRef.current = true;
+          navigation.goBack();
+        }
+      },
+      onPanResponderRelease: () => {
+        if (!pullDismissedRef.current && pullTranslateY.value !== 0) {
+          pullTranslateY.value = withSpring(0, { damping: 18, stiffness: 220 });
+        }
+      },
+      onPanResponderTerminate: () => {
+        if (!pullDismissedRef.current && pullTranslateY.value !== 0) {
+          pullTranslateY.value = withSpring(0, { damping: 18, stiffness: 220 });
+        }
+      },
+    })
+  ).current;
+
+  const pullAnimatedStyle = useAnimatedStyle(() => ({
+    transform: [{ translateY: pullTranslateY.value }],
+  }));
 
   const handleOpenDeveloperInstagram = useCallback(() => {
     void Linking.openURL(DEVELOPER_INSTAGRAM_URL).catch(() => {
@@ -138,7 +199,9 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
     const perm = await requestGalleryWritePermission();
     if (!perm.granted) {
       await updateAppSettings({ saveToGallery: false });
-      setGalleryError(perm.error || 'Media library permission denied');
+      setGalleryError(
+        perm.error || 'Allow photo access to save copies to your device gallery.'
+      );
       return;
     }
 
@@ -212,57 +275,63 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
   return (
     <View style={styles.root}>
       <AmbientCanvas themeMode={settings.theme} blurTargetRef={blurTargetRef}>
-        <View
-          style={[
-            styles.header,
-            {
-              paddingTop: insets.top + spacing.gutterMd,
-              paddingHorizontal: spacing.pageMargin,
-            },
-          ]}
+        <Animated.View
+          style={[styles.pullContainer, pullAnimatedStyle]}
+          {...pullPanResponder.panHandlers}
         >
-          <View style={styles.headerLeft}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Back to Camera"
-              onPress={() => navigation.goBack()}
-              hitSlop={10}
-              style={({ pressed }) => [styles.backButton, pressed && { opacity: 0.65 }]}
+          <View
+            style={[
+              styles.header,
+              {
+                paddingTop: insets.top + spacing.gutterMd,
+                paddingHorizontal: spacing.pageMargin,
+              },
+            ]}
+          >
+            <View style={styles.headerLeft}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Back to camera"
+                onPress={() => navigation.goBack()}
+                hitSlop={10}
+                style={({ pressed }) => [styles.backButton, pressed && { opacity: 0.65 }]}
+              >
+                <Ionicons name="arrow-back" size={22} color={theme.onSurface} />
+              </Pressable>
+              <Text style={[typography.headlineLgMobile, { color: theme.onSurface }]}>
+                Settings
+              </Text>
+            </View>
+
+            <GlassButton
+              themeMode={settings.theme}
+              variant="icon"
+              accessibilityLabel={
+                settings.theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'
+              }
+              onPress={() => {
+                void toggleTheme();
+              }}
+              style={styles.themeButton}
             >
-              <Ionicons name="arrow-back" size={22} color={theme.onSurface} />
-            </Pressable>
-            <Text style={[typography.headlineLgMobile, { color: theme.onSurface }]}>
-              Settings
-            </Text>
+              <Feather
+                name={settings.theme === 'dark' ? 'sun' : 'moon'}
+                size={19}
+                color={theme.onSurface}
+              />
+            </GlassButton>
           </View>
 
-          <GlassButton
-            themeMode={settings.theme}
-            variant="icon"
-            accessibilityLabel={
-              settings.theme === 'dark' ? 'Switch to Light theme' : 'Switch to Dark theme'
-            }
-            onPress={() => {
-              void toggleTheme();
-            }}
-            style={styles.themeButton}
+          <ScrollView
+            onScroll={handleScroll}
+            scrollEventThrottle={16}
+            contentContainerStyle={[
+              styles.scrollContent,
+              { paddingBottom: insets.bottom + spacing.gutterXl * 2 },
+            ]}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
           >
-            <Feather
-              name={settings.theme === 'dark' ? 'sun' : 'moon'}
-              size={19}
-              color={theme.onSurface}
-            />
-          </GlassButton>
-        </View>
-
-        <ScrollView
-          contentContainerStyle={[
-            styles.scrollContent,
-            { paddingBottom: insets.bottom + spacing.gutterXl * 2 },
-          ]}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-        >
           {/* 1. Server Connection */}
           {renderSectionHeader('server', 'Server Connection')}
           {!collapsed.server && (
@@ -314,7 +383,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
               ) : (
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="Edit Server URL"
+                  accessibilityLabel="Edit server URL"
                   onPress={() => {
                     setDraftServerUrl(settings.serverUrl);
                     setEditingServerUrl(true);
@@ -332,7 +401,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
                       ]}
                       numberOfLines={1}
                     >
-                      {settings.serverUrl || 'Not configured'}
+                      {settings.serverUrl || 'Not set'}
                     </Text>
                     <Ionicons
                       name="pencil-outline"
@@ -426,7 +495,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
               ) : (
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="Edit Device Name"
+                  accessibilityLabel="Edit device name"
                   onPress={() => {
                     setDraftDeviceName(settings.deviceName);
                     setEditingDeviceName(true);
@@ -488,12 +557,12 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
 
               <View style={styles.row}>
                 <Text style={[typography.bodyMd, { color: theme.onSurface }]}>
-                  Allow uploads over Mobile Data
+                  Allow uploads over mobile data
                 </Text>
                 <GlassToggle
                   themeMode={settings.theme}
                   value={settings.allowMobileData}
-                  accessibilityLabel="Allow uploads over Mobile Data"
+                  accessibilityLabel="Allow uploads over mobile data"
                   onValueChange={(val) => {
                     void updateAppSettings({ allowMobileData: val });
                   }}
@@ -502,19 +571,19 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
 
               <View style={styles.row}>
                 <Text style={[typography.bodyMd, { color: theme.onSurface }]}>
-                  Automatic Sync
+                  Automatic sync
                 </Text>
                 <GlassToggle
                   themeMode={settings.theme}
                   value={settings.autoSync}
-                  accessibilityLabel="Automatic Sync"
+                  accessibilityLabel="Automatic sync"
                   onValueChange={(val) => {
                     void updateAppSettings({ autoSync: val });
                   }}
                 />
               </View>
 
-              {renderRow('Data Usage', 'Unrestricted (Original Quality)')}
+              {renderRow('Data Usage', 'Original quality (unrestricted)')}
             </View>
           )}
 
@@ -524,7 +593,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
             <View style={styles.sectionBody}>
               {renderRow('Photos Waiting', syncStats.waitingCount, { mono: true })}
               {renderRow('Currently Uploading', syncStats.uploadingCount, { mono: true })}
-              {renderRow('Successfully Uploaded', syncStats.uploadedCount, {
+              {renderRow('Uploaded', syncStats.uploadedCount, {
                 mono: true,
                 valueColor:
                   syncStats.uploadedCount > 0 ? brandColors.syncSage : theme.onSurface,
@@ -550,7 +619,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
             <View style={styles.sectionBody}>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="Open Temporary Local Storage cache grid"
+                accessibilityLabel="Open temporary local storage"
                 onPress={() => navigation.navigate('TempCacheGrid')}
                 style={styles.row}
               >
@@ -578,19 +647,19 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
               <View style={styles.galleryBlock}>
                 <View style={styles.row}>
                   <Text style={[typography.bodyMd, { color: theme.onSurface }]}>
-                    Also save in Gallery
+                    Also save to gallery
                   </Text>
                   <GlassToggle
                     themeMode={settings.theme}
                     value={settings.saveToGallery}
-                    accessibilityLabel="Also save in Gallery"
+                    accessibilityLabel="Also save to gallery"
                     onValueChange={(val) => {
                       void handleToggleGallery(val);
                     }}
                   />
                 </View>
                 <Text style={[typography.bodySm, { color: theme.onSurfaceVariant }]}>
-                  Keep off to store photos privately in Click only without adding them to your Android gallery.
+                  When off, photos stay private in Click and aren&apos;t added to your device gallery.
                 </Text>
                 {galleryError && (
                   <Text style={[typography.bodySm, { color: theme.error, marginTop: 4 }]}>
@@ -655,7 +724,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
           {!collapsed.about && (
             <View style={styles.sectionBody}>
               {renderRow('Application', 'Click')}
-              {renderRow('App Version', 'v01.01.04', { mono: true })}
+              {renderRow('App Version', 'v01.01.05', { mono: true })}
               {/* Populated once the server API version endpoint is available */}
               {renderRow('Server API Version', 'v--.--.--', { mono: true })}
               <View style={styles.row}>
@@ -709,7 +778,8 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
               </View>
             </View>
           )}
-        </ScrollView>
+          </ScrollView>
+        </Animated.View>
       </AmbientCanvas>
 
       {/* Absolute-positioned overlay rendered outside BlurTargetView for real Android blur sampling */}
@@ -729,6 +799,9 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
 
 const styles = StyleSheet.create({
   root: {
+    flex: 1,
+  },
+  pullContainer: {
     flex: 1,
   },
   header: {

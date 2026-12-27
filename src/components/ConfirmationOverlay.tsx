@@ -537,7 +537,7 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
         <View style={styles.actionsRow}>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Cancel and delete photo"
+            accessibilityLabel="Discard photo"
             disabled={isSettling}
             onPress={() => handleSettle('cancel')}
             style={({ pressed }) => [
@@ -561,7 +561,7 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
 
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Done and queue photo"
+            accessibilityLabel="Keep photo"
             disabled={isSettling}
             onLayout={handleDonePillLayout}
             onPress={() => handleSettle('accept')}

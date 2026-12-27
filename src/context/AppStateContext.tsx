@@ -207,7 +207,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           isPaired: false,
           isRegistered: false,
           lastConnectionStatus: 'Not Connected',
-          lastConnectionError: trimmed ? null : 'Server URL not configured',
+          lastConnectionError: trimmed ? null : 'Enter a server URL to connect.',
         });
       } else {
         await updateSettings({
@@ -228,7 +228,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const current = await getSettings();
       const normalized = normalizeServerUrl(current.serverUrl);
       if (!normalized) {
-        const message = 'Server URL not configured';
+        const message = 'Enter a server URL to connect.';
         await updateSettings({
           lastConnectionStatus: 'Not Connected',
           lastConnectionError: message,
@@ -259,7 +259,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         lastServerConnectionAt: now,
       });
       await refreshAll();
-      return { ok: true, message: 'Connected to server' };
+      return { ok: true, message: 'Connected to server.' };
     } finally {
       setIsTestingConnection(false);
     }
@@ -327,7 +327,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         lastServerConnectionAt: now,
       });
       await refreshAll();
-      return { ok: true, message: 'Device token rotated' };
+      return { ok: true, message: 'Device token rotated.' };
     } finally {
       setIsRotatingToken(false);
     }
@@ -447,80 +447,102 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }>(() => {
     const pendingTotal =
       syncStats.waitingCount + syncStats.uploadingCount + syncStats.failedCount;
+    const hasServerUrl = Boolean(normalizeServerUrl(settings.serverUrl));
     const isConnected =
       settings.isPaired &&
-      Boolean(normalizeServerUrl(settings.serverUrl)) &&
+      hasServerUrl &&
       settings.lastConnectionStatus === 'Connected';
+    const photoLabel = (count: number) => `${count} ${count === 1 ? 'photo' : 'photos'}`;
 
     if (pendingTotal > 0) {
-      const countLabel = `${pendingTotal} ${pendingTotal === 1 ? 'photo' : 'photos'} queued`;
-      if (!normalizeServerUrl(settings.serverUrl)) {
+      if (!hasServerUrl) {
         return {
           statusDotState: 'blue',
-          statusSummaryText: `Not connected — server not configured (${countLabel})`,
+          statusSummaryText: `No server set. ${photoLabel(pendingTotal)} waiting to upload.`,
         };
       }
       if (!settings.isPaired) {
         return {
           statusDotState: 'blue',
-          statusSummaryText: `Not paired — ${countLabel}`,
+          statusSummaryText: `Device not paired. ${photoLabel(pendingTotal)} waiting to upload.`,
         };
       }
       if (!isConnected) {
         if (syncStats.failedCount > 0) {
+          const waitingPart =
+            syncStats.waitingCount > 0 ? `, ${syncStats.waitingCount} waiting` : '';
           return {
             statusDotState: 'blue',
-            statusSummaryText: `Server unreachable — ${syncStats.failedCount} failed / retrying · ${syncStats.waitingCount} queued`,
+            statusSummaryText: `Server unreachable. ${syncStats.failedCount} failed${waitingPart}.`,
           };
         }
         return {
           statusDotState: 'blue',
-          statusSummaryText: `Server unreachable — ${countLabel}`,
+          statusSummaryText: `Server unreachable. ${photoLabel(pendingTotal)} waiting to upload.`,
         };
       }
       if (syncStats.uploadingCount > 0) {
-        const failedSuffix =
-          syncStats.failedCount > 0 ? ` · ${syncStats.failedCount} failed` : '';
+        const extras: string[] = [];
+        if (syncStats.waitingCount > 0) {
+          extras.push(`${syncStats.waitingCount} waiting`);
+        }
+        if (syncStats.failedCount > 0) {
+          extras.push(`${syncStats.failedCount} failed`);
+        }
+        const suffix = extras.length > 0 ? `, ${extras.join(', ')}` : '';
         return {
           statusDotState: 'blue',
-          statusSummaryText: `Uploading ${syncStats.uploadingCount} · ${syncStats.waitingCount} waiting${failedSuffix}`,
+          statusSummaryText: `Uploading ${photoLabel(syncStats.uploadingCount)}${suffix}.`,
         };
       }
       if (syncStats.failedCount > 0) {
-        const waitingSuffix =
-          syncStats.waitingCount > 0 ? ` · ${syncStats.waitingCount} queued` : '';
+        const uploadWord = syncStats.failedCount === 1 ? 'upload' : 'uploads';
+        const waitingPart =
+          syncStats.waitingCount > 0 ? `, ${syncStats.waitingCount} waiting` : '';
+        const retryNote = settings.autoSync
+          ? 'Will retry automatically.'
+          : 'Auto-sync is off.';
         return {
           statusDotState: 'blue',
-          statusSummaryText: `${syncStats.failedCount} ${
-            syncStats.failedCount === 1 ? 'upload' : 'uploads'
-          } failed — retrying${waitingSuffix}`,
+          statusSummaryText: `${syncStats.failedCount} ${uploadWord} failed${waitingPart}. ${retryNote}`,
         };
       }
       return {
         statusDotState: 'blue',
-        statusSummaryText: `${countLabel} for backup`,
+        statusSummaryText: settings.autoSync
+          ? `${photoLabel(pendingTotal)} waiting to upload.`
+          : `${photoLabel(pendingTotal)} waiting. Auto-sync is off.`,
       };
     }
 
-    if (!normalizeServerUrl(settings.serverUrl) || !settings.isPaired) {
+    if (!hasServerUrl) {
       return {
         statusDotState: 'red',
-        statusSummaryText: 'Not connected — server not configured',
+        statusSummaryText: 'Not connected. Add a server in Settings.',
+      };
+    }
+
+    if (!settings.isPaired) {
+      return {
+        statusDotState: 'red',
+        statusSummaryText: 'Not connected. Pair this device in Settings.',
       };
     }
 
     if (!isConnected) {
       return {
         statusDotState: 'red',
-        statusSummaryText: settings.lastConnectionError || 'Not connected — server unreachable',
+        statusSummaryText:
+          settings.lastConnectionError || "Can't reach the server. Check your connection.",
       };
     }
 
     return {
       statusDotState: 'green',
-      statusSummaryText: 'Connected — all photos backed up',
+      statusSummaryText: 'Connected. All photos backed up.',
     };
   }, [
+    settings.autoSync,
     settings.isPaired,
     settings.lastConnectionError,
     settings.lastConnectionStatus,

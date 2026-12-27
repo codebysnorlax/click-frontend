@@ -138,17 +138,16 @@ export async function requestGalleryWritePermission(): Promise<{
     if (!permission.granted) {
       return {
         granted: false,
-        error: 'Media library permission denied — unable to save to gallery',
+        error: permission.canAskAgain
+          ? 'Allow photo access to save copies to your device gallery.'
+          : 'Photo access is turned off. Enable Photos permission for Click in your device settings.',
       };
     }
     return { granted: true };
-  } catch (err) {
+  } catch {
     return {
       granted: false,
-      error:
-        err instanceof Error
-          ? err.message
-          : 'Unable to request media library permission',
+      error: "Couldn't request gallery permission. Try again.",
     };
   }
 }
@@ -164,7 +163,10 @@ export async function saveToDeviceGalleryIfEnabled(
   try {
     const file = new File(localUri);
     if (!file.exists) {
-      return { saved: false, error: 'Captured photo file missing on disk' };
+      return {
+        saved: false,
+        error: "Couldn't save to gallery because the photo file is missing.",
+      };
     }
 
     const perm = await requestGalleryWritePermission();
@@ -177,10 +179,10 @@ export async function saveToDeviceGalleryIfEnabled(
       : `file://${file.uri}`;
     await MediaLibrary.Asset.create(normalizedUri);
     return { saved: true };
-  } catch (err) {
+  } catch {
     return {
       saved: false,
-      error: err instanceof Error ? err.message : 'Failed to save to gallery',
+      error: "Couldn't save this photo to your device gallery.",
     };
   }
 }

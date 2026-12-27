@@ -458,7 +458,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
       ]);
       if (!photo?.uri) {
         captureLockRef.current = false;
-        setCaptureError('Capture failed — no image returned');
+        setCaptureError("Couldn't capture the photo. Try again.");
         return;
       }
 
@@ -470,9 +470,9 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
         photoWidth: photo.width,
         photoHeight: photo.height,
       });
-    } catch (err) {
+    } catch {
       captureLockRef.current = false;
-      setCaptureError(err instanceof Error ? err.message : 'Unable to capture photo');
+      setCaptureError("Couldn't capture the photo. Try again.");
     } finally {
       setIsCapturing(false);
       setCountdownRemaining(null);
@@ -566,6 +566,9 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   }
 
   if (!permission.granted) {
+    const isPermanentlyDenied =
+      permission.status === 'denied' && !permission.canAskAgain;
+
     return (
       <AmbientCanvas themeMode="dark" style={styles.permissionCanvas}>
         {isFocused ? <StatusBar style="light" /> : null}
@@ -583,12 +586,14 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
                 { color: darkTheme.onSurfaceVariant, textAlign: 'center', marginTop: spacing.gutterSm },
               ]}
             >
-              Click captures full-quality photos directly into private app storage without using your public gallery.
+              {isPermanentlyDenied
+                ? 'Camera access is turned off. Enable Camera permission for Click in your device settings to take photos.'
+                : 'Click needs your camera to take photos. Captures stay in private app storage instead of your device gallery.'}
             </Text>
             <GlassButton
               themeMode="dark"
               variant="primary"
-              title="Grant Camera Access"
+              title="Allow Camera Access"
               onPress={() => {
                 void requestPermission();
               }}
@@ -746,7 +751,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
             <GlassButton
               themeMode="dark"
               variant="icon"
-              accessibilityLabel="Open Temporary Cache Grid"
+              accessibilityLabel="Open cached photos"
               onPress={() => {
                 setShowStatusTooltip(false);
                 navigation.navigate('TempCacheGrid');
@@ -765,7 +770,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
             active={isFocused && isAppActive && !pendingCapture}
             disabled={shutterDisabled}
             accessibilityLabel={
-              countdownRemaining !== null ? 'Cancel countdown' : 'Capture photo'
+              countdownRemaining !== null ? 'Cancel timer' : 'Take photo'
             }
             capturePulse={shutterPulse}
             onPress={handleShutterPress}
@@ -774,7 +779,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
           <GlassButton
             themeMode="dark"
             variant="icon"
-            accessibilityLabel="Flip camera lens"
+            accessibilityLabel="Switch camera"
             onPress={toggleFacing}
             style={styles.sideControlButton}
           >
