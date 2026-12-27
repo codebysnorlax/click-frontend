@@ -402,21 +402,21 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
     cardRadius.value = 0;
     cardOpacity.value = 1;
 
-    cardTranslateX.value = withDelay(50, withSpring(0, EXTRACTION_SPRING));
-    cardTranslateY.value = withDelay(50, withSpring(0, EXTRACTION_SPRING));
-    cardScaleX.value = withDelay(50, withSpring(1, EXTRACTION_SPRING));
-    cardScaleY.value = withDelay(50, withSpring(1, EXTRACTION_SPRING));
-    cardRadius.value = withDelay(50, withSpring(radii.xl, EXTRACTION_SPRING));
-    backdropOpacity.value = withDelay(
-      50,
-      withTiming(1, { duration: 300, easing: Easing.out(Easing.cubic) })
-    );
+    cardTranslateX.value = withSpring(0, EXTRACTION_SPRING);
+    cardTranslateY.value = withSpring(0, EXTRACTION_SPRING);
+    cardScaleX.value = withSpring(1, EXTRACTION_SPRING);
+    cardScaleY.value = withSpring(1, EXTRACTION_SPRING);
+    cardRadius.value = withSpring(radii.xl, EXTRACTION_SPRING);
+    backdropOpacity.value = withTiming(1, {
+      duration: 300,
+      easing: Easing.out(Easing.cubic),
+    });
     pillsOpacity.value = withDelay(
-      320,
+      240,
       withTiming(1, { duration: 200, easing: Easing.out(Easing.cubic) })
     );
     pillsTranslateY.value = withDelay(
-      320,
+      240,
       withTiming(0, { duration: 200, easing: Easing.out(Easing.cubic) })
     );
   }, [

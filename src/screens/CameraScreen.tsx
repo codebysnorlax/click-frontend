@@ -219,15 +219,17 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
     }
 
     setCaptureError(null);
-    const sourceRect = await measureViewfinderRect();
     triggerShutterEffects();
 
     try {
-      const photo = await cameraRef.current.takePictureAsync({
-        quality: 1,
-        skipProcessing: false,
-        shutterSound: false,
-      });
+      const [sourceRect, photo] = await Promise.all([
+        measureViewfinderRect(),
+        cameraRef.current.takePictureAsync({
+          quality: 1,
+          skipProcessing: false,
+          shutterSound: false,
+        }),
+      ]);
       if (!photo?.uri) {
         captureLockRef.current = false;
         setCaptureError('Capture failed — no image returned');
