@@ -1,0 +1,422 @@
+<!DOCTYPE html><html lang="en" class="light"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Click — Pair / Reconnect Server (Light)</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'sync-sage': '#4E9F76',
+        'info-blue': '#7EB6FF',
+        'cancel-muted': '#C26D6D',
+        'glass-white': '#FFFFFF',
+        'obsidian': '#0A0D12',
+        'slate-deep': '#11161F',
+        'light-primary': '#2F6B50',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#D8EDE2',
+        'light-on-primary-container': '#103524',
+        'light-secondary': '#4A6357',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#DCE8E1',
+        'light-on-secondary-container': '#24382F',
+        'light-error': '#9E4747',
+        'light-on-error': '#FFFFFF',
+        'light-surface': '#F5F7F6',
+        'light-surface-container-low': '#EFF2F0',
+        'light-surface-container': '#E8ECEA',
+        'light-surface-container-high': '#E0E5E2',
+        'light-on-surface': '#14181C',
+        'light-on-surface-variant': '#4B5563',
+        'light-outline': '#6B7280',
+        'light-outline-variant': '#CBD5E1',
+        'dark-primary': '#89C4A5',
+        'dark-on-primary': '#0E2419',
+        'dark-primary-container': '#2D5944',
+        'dark-on-primary-container': '#E2F2E9',
+        'dark-secondary': '#9FB5AA',
+        'dark-on-secondary': '#13241C',
+        'dark-secondary-container': '#23352C',
+        'dark-on-secondary-container': '#CBDAD2',
+        'dark-error': '#E5A1A1',
+        'dark-on-error': '#451212',
+        'dark-surface': '#0A0D12',
+        'dark-surface-container-low': '#10151E',
+        'dark-surface-container': '#161C28',
+        'dark-surface-container-high': '#1E2636',
+        'dark-on-surface': '#EDF1F5',
+        'dark-on-surface-variant': '#94A0B2',
+        'dark-outline': '#64748B',
+        'dark-outline-variant': '#283244',
+      },
+      borderRadius: {
+        'sm': '8px',
+        'DEFAULT': '12px',
+        'md': '16px',
+        'lg': '22px',
+        'xl': '28px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '12px',
+        'gutter-lg': '16px',
+        'gutter-xl': '24px',
+        'section': '20px',
+        'page-margin': '16px',
+      },
+      fontFamily: {
+        'display': ['"Alata"', 'sans-serif'],
+        'headline': ['"Alata"', 'sans-serif'],
+        'title': ['"Instrument Sans"', 'sans-serif'],
+        'body': ['"Instrument Sans"', 'sans-serif'],
+        'label': ['"Instrument Sans"', 'sans-serif'],
+        'mono': ['"Red Hat Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['36px', { lineHeight: '42px', letterSpacing: '-0.5px', fontWeight: '400' }],
+        'display-lg-mobile': ['28px', { lineHeight: '34px', letterSpacing: '-0.25px', fontWeight: '400' }],
+        'headline-lg': ['34px', { lineHeight: '40px', letterSpacing: '-0.25px', fontWeight: '400' }],
+        'headline-lg-mobile': ['22px', { lineHeight: '28px', letterSpacing: '-0.2px', fontWeight: '400' }],
+        'title-lg': ['18px', { lineHeight: '24px', letterSpacing: '-0.1px', fontWeight: '600' }],
+        'title-md': ['15px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-lg': ['15px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.1px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '18px', letterSpacing: '0.1px', fontWeight: '600' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '600' }],
+        'label-sm': ['12px', { lineHeight: '14px', letterSpacing: '0.4px', fontWeight: '500' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'surface-enter': '240ms',
+        'surface-exit': '160ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-enter': 'cubic-bezier(0.16, 1, 0.3, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Alata&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Red+Hat+Mono:wght@500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
+      display: inline-block; width: 1em; height: 1em; line-height: 1 !important;
+      box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+
+    @keyframes ambient-drift {
+      0%, 100% { background-position: 0% 0%, 100% 40%, 20% 100%; }
+      50% { background-position: 12% 8%, 88% 48%, 28% 92%; }
+    }
+
+    .ambient-canvas-light {
+      background-color: #F5F7F6;
+      background-image:
+        radial-gradient(circle at 18% 12%, rgba(47, 107, 80, 0.06) 0%, transparent 46%),
+        radial-gradient(circle at 86% 42%, rgba(148, 160, 178, 0.11) 0%, transparent 50%),
+        radial-gradient(circle at 24% 86%, rgba(47, 107, 80, 0.05) 0%, transparent 46%),
+        url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.02'/%3E%3C/svg%3E");
+      background-size: 120% 120%, 120% 120%, 120% 120%, 200px 200px;
+      animation: ambient-drift 20s ease-in-out infinite;
+    }
+
+    .liquid-glass-modal-light {
+      position: relative;
+      overflow: hidden;
+      background: linear-gradient(
+        165deg,
+        rgba(255, 255, 255, 0.90) 0%,
+        rgba(245, 247, 246, 0.86) 55%,
+        rgba(240, 244, 242, 0.92) 100%
+      );
+      backdrop-filter: blur(36px) saturate(180%) brightness(1.02);
+      -webkit-backdrop-filter: blur(36px) saturate(180%) brightness(1.02);
+      border: 0.5px solid rgba(20, 24, 28, 0.10);
+      box-shadow:
+        inset 0 0.5px 0.5px 0 rgba(255, 255, 255, 0.95),
+        inset 0.5px 0 0.5px 0 rgba(255, 255, 255, 0.6),
+        0 24px 60px -12px rgba(20, 24, 28, 0.22),
+        0 4px 16px -4px rgba(20, 24, 28, 0.10);
+    }
+
+    .liquid-glass-modal-light::before {
+      content: "";
+      position: absolute;
+      inset: 0 8% auto 8%;
+      height: 0.5px;
+      background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.95), transparent);
+      pointer-events: none;
+    }
+
+    .liquid-glass-btn-light {
+      position: relative;
+      overflow: hidden;
+      background: linear-gradient(
+        165deg,
+        rgba(255, 255, 255, 0.88) 0%,
+        rgba(245, 247, 246, 0.72) 48%,
+        rgba(232, 236, 234, 0.62) 75%,
+        rgba(255, 255, 255, 0.82) 100%
+      );
+      backdrop-filter: blur(24px) saturate(175%);
+      -webkit-backdrop-filter: blur(24px) saturate(175%);
+      border: 0.5px solid rgba(20, 24, 28, 0.12);
+      box-shadow:
+        inset 0 0.5px 1px 0 rgba(255, 255, 255, 0.95),
+        inset 0 -0.5px 1px 0 rgba(20, 24, 28, 0.05),
+        0 8px 20px -6px rgba(20, 24, 28, 0.10);
+      transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), border-color 200ms ease, background 200ms ease;
+    }
+
+    .liquid-glass-btn-light:hover {
+      border-color: rgba(20, 24, 28, 0.22);
+    }
+
+    .liquid-glass-btn-light:active {
+      transform: scale(0.975);
+    }
+
+    .liquid-glass-primary-light {
+      position: relative;
+      overflow: hidden;
+      background: linear-gradient(
+        165deg,
+        rgba(34, 88, 64, 0.94) 0%,
+        rgba(28, 76, 54, 0.90) 55%,
+        rgba(32, 84, 60, 0.96) 100%
+      );
+      backdrop-filter: blur(24px) saturate(185%);
+      -webkit-backdrop-filter: blur(24px) saturate(185%);
+      border: 0.5px solid rgba(34, 88, 64, 0.5);
+      box-shadow:
+        inset 0 0.5px 0.5px 0 rgba(255, 255, 255, 0.42),
+        inset 0 -0.5px 1px 0 rgba(20, 24, 28, 0.16),
+        0 10px 24px -6px rgba(47, 107, 80, 0.28);
+      transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), border-color 200ms ease, background 200ms ease;
+    }
+
+    .liquid-glass-primary-light:hover {
+      border-color: rgba(47, 107, 80, 0.65);
+    }
+
+    .liquid-glass-primary-light:active {
+      transform: scale(0.975);
+    }
+
+    .glass-input-light {
+      background-color: transparent !important;
+      color: #14181C !important;
+      border: 0 !important;
+      border-bottom: 0.5px solid rgba(20, 24, 28, 0.16) !important;
+      border-radius: 0 !important;
+      box-shadow: none !important;
+      transition: border-color 200ms ease;
+    }
+
+    .glass-input-light:focus {
+      outline: none !important;
+      border-bottom-color: rgba(47, 107, 80, 0.8) !important;
+      box-shadow: none !important;
+    }
+  </style>
+</head>
+<body class="ambient-canvas-light text-light-on-surface font-body antialiased selection:bg-light-primary/20 min-h-[884px] relative flex flex-col justify-between" data-stitch-vh="min-h-[884px]===min-h-screen">
+
+  <!-- Background Settings Preview (Dimmed behind modal scrim) -->
+  <div class="absolute inset-0 overflow-hidden pointer-events-none select-none opacity-55 blur-[2px] px-page-margin pt-gutter-md flex flex-col gap-gutter-xl" aria-hidden="true">
+    <header class="flex flex-col gap-gutter-md">
+      <nav class="grid grid-cols-3 items-center px-gutter-xs text-light-on-surface/90">
+        <span class="font-label text-label-md text-left tabular-nums">7:54</span>
+        <span class="flex justify-center">
+          <span class="relative inline-flex items-center justify-end px-2 w-24 h-5 rounded-full bg-obsidian ring-1 ring-light-on-surface/15">
+            <span class="w-2 h-2 rounded-full bg-dark-outline-variant/80"></span>
+          </span>
+        </span>
+        <span class="flex items-center justify-end gap-gutter-xs">
+          <span class="material-symbols-outlined text-[15px]">signal_cellular_alt</span>
+          <span class="material-symbols-outlined text-[15px]">wifi</span>
+          <span class="material-symbols-outlined text-[15px]">battery_full</span>
+        </span>
+      </nav>
+      <div class="flex items-center justify-between">
+        <div class="flex items-center gap-gutter-md">
+          <span class="inline-flex items-center justify-center w-9 h-9 text-light-on-surface">
+            <span class="material-symbols-outlined text-[22px]">arrow_back</span>
+          </span>
+          <span class="font-headline text-headline-lg-mobile text-light-on-surface">Settings</span>
+        </div>
+        <span class="liquid-glass-btn-light inline-flex items-center justify-center w-9 h-9 rounded-full text-light-on-surface">
+          <span class="material-symbols-outlined text-[18px]">dark_mode</span>
+        </span>
+      </div>
+    </header>
+
+    <div class="flex flex-col gap-gutter-lg">
+      <div class="flex flex-col gap-gutter-sm">
+        <div class="flex items-center gap-gutter-md">
+          <span class="font-title text-title-md text-light-on-surface">Server Connection</span>
+          <span class="flex-1 h-px bg-light-outline-variant/70"></span>
+        </div>
+        <div class="py-gutter-xs flex justify-between text-body-sm">
+          <span class="text-light-on-surface-variant">Connection Status</span>
+          <span class="text-light-primary font-medium">Connected</span>
+        </div>
+        <div class="py-gutter-xs flex justify-between text-body-sm">
+          <span class="text-light-on-surface-variant">Server URL</span>
+          <span class="font-mono text-mono-sm">https://photos.local</span>
+        </div>
+      </div>
+
+      <div class="flex flex-col gap-gutter-sm">
+        <div class="flex items-center gap-gutter-md">
+          <span class="font-title text-title-md text-light-on-surface">Security</span>
+          <span class="flex-1 h-px bg-light-outline-variant/70"></span>
+        </div>
+        <div class="py-gutter-xs flex justify-between text-body-sm">
+          <span class="text-light-on-surface-variant">Device Registration</span>
+          <span>Verified (TLS + Ed25519)</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Light Scrim Overlay -->
+  <div class="fixed inset-0 bg-light-on-surface/25 backdrop-blur-sm z-10" aria-hidden="true"></div>
+
+  <!-- Top Status Bar (Sharp above scrim) -->
+  <header class="relative z-20 px-page-margin pt-gutter-md">
+    <nav aria-label="Status bar" class="grid grid-cols-3 items-center px-gutter-xs text-light-on-surface/90">
+      <span data-design-text-token="label-md" class="font-label text-label-md text-left tabular-nums">7:54</span>
+      <span class="flex justify-center" aria-hidden="true">
+        <span class="relative inline-flex items-center justify-end px-2 w-24 h-5 rounded-full bg-obsidian ring-1 ring-light-on-surface/15 shadow-inner">
+          <span class="w-2 h-2 rounded-full bg-dark-outline-variant/80"></span>
+        </span>
+      </span>
+      <span class="flex items-center justify-end gap-gutter-xs" aria-hidden="true">
+        <span class="material-symbols-outlined text-[15px]">signal_cellular_alt</span>
+        <span class="material-symbols-outlined text-[15px]">wifi</span>
+        <span class="material-symbols-outlined text-[15px]">battery_full</span>
+      </span>
+    </nav>
+  </header>
+
+  <!-- Centered Liquid Glass Pop-up Modal (Light) -->
+  <main class="relative z-20 flex-1 flex items-center justify-center px-page-margin py-gutter-xl">
+    <section role="dialog" aria-modal="true" aria-labelledby="pair-modal-title" class="liquid-glass-modal-light w-full rounded-md p-gutter-xl flex flex-col gap-gutter-lg">
+      <!-- Modal Header -->
+      <div class="flex items-start justify-between gap-gutter-md">
+        <div class="flex items-start gap-gutter-md">
+          <span class="material-symbols-outlined text-[22px] text-light-primary shrink-0 mt-0.5" aria-hidden="true">link</span>
+          <div class="flex flex-col gap-0.5">
+            <h1 id="pair-modal-title" data-design-text-token="title-lg" class="font-headline text-title-lg text-light-on-surface">
+              Pair Server
+            </h1>
+            <p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant text-balance">
+              Connect or re-pair with your Click host.
+            </p>
+          </div>
+        </div>
+
+        <button type="button" aria-label="Close pop-up" class="inline-flex items-center justify-center w-8 h-8 rounded-full text-light-on-surface-variant hover:text-light-on-surface hover:bg-light-on-surface/10 transition-colors duration-state-change shrink-0">
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+        </button>
+      </div>
+
+      <!-- Quick QR Scan Option -->
+      <button id="scan-qr-btn" type="button" class="liquid-glass-btn-light w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-md rounded-full text-light-on-surface">
+        <span class="material-symbols-outlined text-[18px] text-light-primary" aria-hidden="true">qr_code_scanner</span>
+        <span data-design-text-token="label-lg" class="font-label text-label-lg">Scan Server QR Code</span>
+      </button>
+
+      <!-- Divider -->
+      <div class="flex items-center gap-gutter-md" aria-hidden="true">
+        <span class="flex-1 h-px bg-light-outline-variant/70"></span>
+        <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant">or enter manually</span>
+        <span class="flex-1 h-px bg-light-outline-variant/70"></span>
+      </div>
+
+      <!-- Manual Entry Fields -->
+      <form id="pair-form" class="flex flex-col gap-gutter-lg" onsubmit="return false;">
+        <label class="flex flex-col gap-1">
+          <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">Server URL</span>
+          <input id="server-url-input" type="url" value="https://photos.local" placeholder="https://photos.local or 192.168.1.42" class="glass-input-light w-full px-0 py-gutter-xs font-mono text-mono-sm text-light-on-surface placeholder:text-light-outline">
+        </label>
+
+        <label class="flex flex-col gap-1">
+          <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">Pairing Code</span>
+          <input id="pairing-code-input" type="text" value="PS-9482-K7M1" placeholder="PS-XXXX-XXXX" class="glass-input-light w-full px-0 py-gutter-xs font-mono text-mono-sm text-light-on-surface tracking-wider placeholder:text-light-outline">
+        </label>
+
+        <!-- Security Note -->
+        <div class="flex items-center gap-gutter-xs pt-gutter-xs text-light-on-surface-variant">
+          <span class="material-symbols-outlined text-[15px] text-light-primary" aria-hidden="true">verified_user</span>
+          <span data-design-text-token="body-sm" class="font-body text-body-sm">Secured with TLS + Ed25519 key exchange</span>
+        </div>
+
+        <!-- Modal Actions -->
+        <div class="grid grid-cols-2 gap-gutter-md pt-gutter-sm">
+          <button type="button" class="liquid-glass-btn-light w-full inline-flex items-center justify-center px-gutter-lg py-gutter-md rounded-full text-light-on-surface">
+            <span data-design-text-token="label-lg" class="font-label text-label-lg">Cancel</span>
+          </button>
+
+          <button id="connect-submit-btn" type="submit" class="liquid-glass-primary-light w-full inline-flex items-center justify-center gap-gutter-xs px-gutter-lg py-gutter-md rounded-full text-glass-white">
+            <span id="connect-submit-label" data-design-text-token="label-lg" class="font-label text-label-lg">Connect</span>
+          </button>
+        </div>
+      </form>
+    </section>
+  </main>
+
+  <!-- Bottom Gesture Handle -->
+  <footer class="relative z-20 w-full pb-gutter-md flex justify-center">
+    <span class="w-28 h-1 rounded-full bg-light-on-surface/25" aria-hidden="true"></span>
+  </footer>
+
+  <script>
+    (function () {
+      const scanBtn = document.getElementById('scan-qr-btn');
+      const urlInput = document.getElementById('server-url-input');
+      const codeInput = document.getElementById('pairing-code-input');
+      const connectBtn = document.getElementById('connect-submit-btn');
+      const connectLabel = document.getElementById('connect-submit-label');
+
+      if (scanBtn && urlInput && codeInput) {
+        scanBtn.addEventListener('click', function () {
+          urlInput.value = 'https://photos.local';
+          codeInput.value = 'PS-7130-Q9V4';
+        });
+      }
+
+      if (connectBtn && connectLabel) {
+        connectBtn.addEventListener('click', function () {
+          connectLabel.textContent = 'Pairing…';
+          setTimeout(function () {
+            connectLabel.textContent = 'Paired';
+          }, 900);
+        });
+      }
+    })();
+  </script>
+
+
+</body></html>

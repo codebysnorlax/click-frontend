@@ -1,0 +1,735 @@
+import React, { useCallback, useRef, useState } from 'react';
+import {
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { useFocusEffect } from '@react-navigation/native';
+import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { AmbientCanvas } from '../components/AmbientCanvas';
+import { GlassButton } from '../components/GlassButton';
+import { GlassToggle } from '../components/GlassToggle';
+import { PairServerModal } from '../components/PairServerModal';
+import { useAppState } from '../context/AppStateContext';
+import { formatBytes } from '../services/storageService';
+import {
+  brandColors,
+  getTheme,
+  radii,
+  spacing,
+  tabularNumsStyle,
+  typography,
+} from '../theme/tokens';
+import type { RootStackParamList } from '../types/click';
+
+type Props = NativeStackScreenProps<RootStackParamList, 'Settings'>;
+
+type SectionKey =
+  | 'server'
+  | 'device'
+  | 'network'
+  | 'sync'
+  | 'storage'
+  | 'security'
+  | 'about';
+
+function formatTimestamp(ts: number | null): string {
+  if (!ts) return 'Never';
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return 'Never';
+  return d.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
+  const insets = useSafeAreaInsets();
+  const blurTargetRef = useRef<React.ComponentRef<typeof View> | null>(null);
+
+  const {
+    settings,
+    syncStats,
+    storageStats,
+    isTestingConnection,
+    isPairing,
+    isRotatingToken,
+    refreshAll,
+    toggleTheme,
+    updateAppSettings,
+    testServerConnection,
+    pairWithServer,
+    rotateToken,
+  } = useAppState();
+
+  const theme = getTheme(settings.theme);
+
+  const [collapsed, setCollapsed] = useState<Record<SectionKey, boolean>>({
+    server: false,
+    device: false,
+    network: false,
+    sync: false,
+    storage: false,
+    security: false,
+    about: false,
+  });
+
+  const [editingServerUrl, setEditingServerUrl] = useState(false);
+  const [draftServerUrl, setDraftServerUrl] = useState(settings.serverUrl);
+
+  const [editingDeviceName, setEditingDeviceName] = useState(false);
+  const [draftDeviceName, setDraftDeviceName] = useState(settings.deviceName);
+
+  const [connectionFeedback, setConnectionFeedback] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+  const [rotateFeedback, setRotateFeedback] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+  const [pairModalOpen, setPairModalOpen] = useState(false);
+
+  useFocusEffect(
+    useCallback(() => {
+      void refreshAll();
+    }, [refreshAll])
+  );
+
+  const toggleSection = (key: SectionKey) => {
+    setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const handleSaveServerUrl = async () => {
+    const trimmed = draftServerUrl.trim().replace(/\/+$/, '');
+    await updateAppSettings({
+      serverUrl: trimmed,
+      lastConnectionStatus: 'Not Connected',
+      lastConnectionError: trimmed ? null : 'Server URL not configured',
+    });
+    setEditingServerUrl(false);
+    setConnectionFeedback(null);
+  };
+
+  const handleSaveDeviceName = async () => {
+    const trimmed = draftDeviceName.trim();
+    if (trimmed) {
+      await updateAppSettings({ deviceName: trimmed });
+    }
+    setEditingDeviceName(false);
+  };
+
+  const handleTestConnection = async () => {
+    setConnectionFeedback(null);
+    const res = await testServerConnection();
+    setConnectionFeedback(res);
+  };
+
+  const handleRotateToken = async () => {
+    setRotateFeedback(null);
+    const res = await rotateToken();
+    setRotateFeedback(res);
+  };
+
+  const renderSectionHeader = (key: SectionKey, title: string) => {
+    const isCollapsed = collapsed[key];
+    return (
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => toggleSection(key)}
+        style={styles.sectionHeader}
+      >
+        <Text style={[typography.titleMd, { color: theme.onSurface }]}>{title}</Text>
+        <View style={[styles.hairline, { backgroundColor: theme.hairline }]} />
+        <Ionicons
+          name={isCollapsed ? 'chevron-down' : 'chevron-up'}
+          size={16}
+          color={theme.onSurfaceVariant}
+        />
+      </Pressable>
+    );
+  };
+
+  const renderRow = (
+    label: string,
+    value: string | number,
+    options?: { mono?: boolean; valueColor?: string }
+  ) => (
+    <View style={styles.row}>
+      <Text style={[typography.bodyMd, { color: theme.onSurfaceVariant }]}>{label}</Text>
+      <Text
+        style={[
+          options?.mono ? typography.monoSm : typography.bodyMd,
+          tabularNumsStyle,
+          styles.rowValue,
+          { color: options?.valueColor ?? theme.onSurface },
+        ]}
+        numberOfLines={1}
+      >
+        {String(value)}
+      </Text>
+    </View>
+  );
+
+  const connectionColor =
+    settings.lastConnectionStatus === 'Connected' ? brandColors.syncSage : theme.error;
+  const registrationColor = settings.isRegistered ? brandColors.syncSage : theme.error;
+
+  return (
+    <View style={styles.root}>
+      <AmbientCanvas themeMode={settings.theme} blurTargetRef={blurTargetRef}>
+        <View
+          style={[
+            styles.header,
+            {
+              paddingTop: insets.top + spacing.gutterMd,
+              paddingHorizontal: spacing.pageMargin,
+            },
+          ]}
+        >
+          <View style={styles.headerLeft}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Back to Camera"
+              onPress={() => navigation.goBack()}
+              hitSlop={10}
+              style={({ pressed }) => [styles.backButton, pressed && { opacity: 0.65 }]}
+            >
+              <Ionicons name="arrow-back" size={22} color={theme.onSurface} />
+            </Pressable>
+            <Text style={[typography.headlineLgMobile, { color: theme.onSurface }]}>
+              Settings
+            </Text>
+          </View>
+
+          <GlassButton
+            themeMode={settings.theme}
+            variant="icon"
+            accessibilityLabel={
+              settings.theme === 'dark' ? 'Switch to Light theme' : 'Switch to Dark theme'
+            }
+            onPress={() => {
+              void toggleTheme();
+            }}
+            style={styles.themeButton}
+          >
+            <Ionicons
+              name={settings.theme === 'dark' ? 'sunny-outline' : 'moon-outline'}
+              size={20}
+              color={theme.onSurface}
+            />
+          </GlassButton>
+        </View>
+
+        <ScrollView
+          contentContainerStyle={[
+            styles.scrollContent,
+            { paddingBottom: insets.bottom + spacing.gutterXl * 2 },
+          ]}
+          showsVerticalScrollIndicator={false}
+        >
+          {/* 1. Server Connection */}
+          {renderSectionHeader('server', 'Server Connection')}
+          {!collapsed.server && (
+            <View style={styles.sectionBody}>
+              {renderRow('Connection Status', settings.lastConnectionStatus, {
+                valueColor: connectionColor,
+              })}
+
+              {editingServerUrl ? (
+                <View style={styles.inlineEditor}>
+                  <Text style={[typography.labelMd, { color: theme.onSurfaceVariant }]}>
+                    Server URL
+                  </Text>
+                  <TextInput
+                    value={draftServerUrl}
+                    onChangeText={setDraftServerUrl}
+                    placeholder="https://photos.local"
+                    placeholderTextColor={theme.outline}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    keyboardType="url"
+                    style={[
+                      typography.monoSm,
+                      styles.inlineInput,
+                      { color: theme.onSurface, borderBottomColor: theme.inputUnderline },
+                    ]}
+                  />
+                  <View style={styles.inlineActions}>
+                    <GlassButton
+                      themeMode={settings.theme}
+                      title="Cancel"
+                      onPress={() => {
+                        setDraftServerUrl(settings.serverUrl);
+                        setEditingServerUrl(false);
+                      }}
+                      style={styles.smallPill}
+                    />
+                    <GlassButton
+                      themeMode={settings.theme}
+                      variant="primary"
+                      title="Save"
+                      onPress={() => {
+                        void handleSaveServerUrl();
+                      }}
+                      style={styles.smallPill}
+                    />
+                  </View>
+                </View>
+              ) : (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Edit Server URL"
+                  onPress={() => {
+                    setDraftServerUrl(settings.serverUrl);
+                    setEditingServerUrl(true);
+                  }}
+                  style={styles.row}
+                >
+                  <Text style={[typography.bodyMd, { color: theme.onSurfaceVariant }]}>
+                    Server URL
+                  </Text>
+                  <View style={styles.editableValue}>
+                    <Text
+                      style={[
+                        typography.monoSm,
+                        { color: settings.serverUrl ? theme.onSurface : theme.outline },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {settings.serverUrl || 'Not configured'}
+                    </Text>
+                    <Ionicons
+                      name="pencil-outline"
+                      size={14}
+                      color={theme.onSurfaceVariant}
+                    />
+                  </View>
+                </Pressable>
+              )}
+
+              {renderRow('Pairing Status', settings.isPaired ? 'Paired' : 'Not Paired')}
+              {renderRow('Server ID', settings.serverId || '—', { mono: true })}
+
+              <GlassButton
+                themeMode={settings.theme}
+                title="Test Connection"
+                loading={isTestingConnection}
+                leftIcon={
+                  <Ionicons
+                    name="wifi-outline"
+                    size={17}
+                    color={brandColors.syncSage}
+                  />
+                }
+                onPress={() => {
+                  void handleTestConnection();
+                }}
+                style={styles.fullButton}
+              />
+
+              {(connectionFeedback || settings.lastConnectionError) && (
+                <Text
+                  style={[
+                    typography.bodySm,
+                    {
+                      color: connectionFeedback?.ok ? brandColors.syncSage : theme.error,
+                      marginTop: spacing.gutterSm,
+                    },
+                  ]}
+                >
+                  {connectionFeedback
+                    ? connectionFeedback.message
+                    : settings.lastConnectionError}
+                </Text>
+              )}
+            </View>
+          )}
+
+          {/* 2. Device Information */}
+          {renderSectionHeader('device', 'Device Information')}
+          {!collapsed.device && (
+            <View style={styles.sectionBody}>
+              {editingDeviceName ? (
+                <View style={styles.inlineEditor}>
+                  <Text style={[typography.labelMd, { color: theme.onSurfaceVariant }]}>
+                    Device Name
+                  </Text>
+                  <TextInput
+                    value={draftDeviceName}
+                    onChangeText={setDraftDeviceName}
+                    placeholder="Android Device"
+                    placeholderTextColor={theme.outline}
+                    autoCapitalize="words"
+                    style={[
+                      typography.bodyMd,
+                      styles.inlineInput,
+                      { color: theme.onSurface, borderBottomColor: theme.inputUnderline },
+                    ]}
+                  />
+                  <View style={styles.inlineActions}>
+                    <GlassButton
+                      themeMode={settings.theme}
+                      title="Cancel"
+                      onPress={() => {
+                        setDraftDeviceName(settings.deviceName);
+                        setEditingDeviceName(false);
+                      }}
+                      style={styles.smallPill}
+                    />
+                    <GlassButton
+                      themeMode={settings.theme}
+                      variant="primary"
+                      title="Save"
+                      onPress={() => {
+                        void handleSaveDeviceName();
+                      }}
+                      style={styles.smallPill}
+                    />
+                  </View>
+                </View>
+              ) : (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Edit Device Name"
+                  onPress={() => {
+                    setDraftDeviceName(settings.deviceName);
+                    setEditingDeviceName(true);
+                  }}
+                  style={styles.row}
+                >
+                  <Text style={[typography.bodyMd, { color: theme.onSurfaceVariant }]}>
+                    Device Name
+                  </Text>
+                  <View style={styles.editableValue}>
+                    <Text style={[typography.bodyMd, { color: theme.onSurface }]} numberOfLines={1}>
+                      {settings.deviceName}
+                    </Text>
+                    <Ionicons
+                      name="pencil-outline"
+                      size={14}
+                      color={theme.onSurfaceVariant}
+                    />
+                  </View>
+                </Pressable>
+              )}
+
+              {renderRow(
+                'Registration Status',
+                settings.isRegistered ? 'Registered' : 'Not Registered',
+                { valueColor: registrationColor }
+              )}
+              {renderRow(
+                'Paired Server',
+                settings.isPaired && settings.serverUrl ? settings.serverUrl : '—',
+                { mono: Boolean(settings.isPaired && settings.serverUrl) }
+              )}
+              {renderRow('Device ID', settings.deviceId || '—', { mono: true })}
+              {renderRow(
+                'Last Communication',
+                formatTimestamp(settings.lastServerConnectionAt),
+                { mono: true }
+              )}
+            </View>
+          )}
+
+          {/* 3. Network Preferences */}
+          {renderSectionHeader('network', 'Network Preferences')}
+          {!collapsed.network && (
+            <View style={styles.sectionBody}>
+              <View style={styles.row}>
+                <Text style={[typography.bodyMd, { color: theme.onSurface }]}>
+                  Allow uploads over Wi-Fi
+                </Text>
+                <GlassToggle
+                  themeMode={settings.theme}
+                  value={settings.allowWifi}
+                  accessibilityLabel="Allow uploads over Wi-Fi"
+                  onValueChange={(val) => {
+                    void updateAppSettings({ allowWifi: val });
+                  }}
+                />
+              </View>
+
+              <View style={styles.row}>
+                <Text style={[typography.bodyMd, { color: theme.onSurface }]}>
+                  Allow uploads over Mobile Data
+                </Text>
+                <GlassToggle
+                  themeMode={settings.theme}
+                  value={settings.allowMobileData}
+                  accessibilityLabel="Allow uploads over Mobile Data"
+                  onValueChange={(val) => {
+                    void updateAppSettings({ allowMobileData: val });
+                  }}
+                />
+              </View>
+
+              <View style={styles.row}>
+                <Text style={[typography.bodyMd, { color: theme.onSurface }]}>
+                  Automatic Sync
+                </Text>
+                <GlassToggle
+                  themeMode={settings.theme}
+                  value={settings.autoSync}
+                  accessibilityLabel="Automatic Sync"
+                  onValueChange={(val) => {
+                    void updateAppSettings({ autoSync: val });
+                  }}
+                />
+              </View>
+
+              {renderRow('Data Usage', 'Unrestricted (Original Quality)')}
+            </View>
+          )}
+
+          {/* 4. Synchronization Information (Read-only SQLite stats, no Upload Now button) */}
+          {renderSectionHeader('sync', 'Synchronization Information')}
+          {!collapsed.sync && (
+            <View style={styles.sectionBody}>
+              {renderRow('Photos Waiting', syncStats.waitingCount, { mono: true })}
+              {renderRow('Currently Uploading', syncStats.uploadingCount, { mono: true })}
+              {renderRow('Successfully Uploaded', syncStats.uploadedCount, {
+                mono: true,
+                valueColor:
+                  syncStats.uploadedCount > 0 ? brandColors.syncSage : theme.onSurface,
+              })}
+              {renderRow('Failed / Retrying', syncStats.failedCount, {
+                mono: true,
+                valueColor: syncStats.failedCount > 0 ? theme.error : theme.onSurface,
+              })}
+              {renderRow('Last Synced', formatTimestamp(syncStats.lastSyncedAt), {
+                mono: true,
+              })}
+              {renderRow(
+                'Last Server Connection',
+                formatTimestamp(syncStats.lastServerConnectionAt),
+                { mono: true }
+              )}
+            </View>
+          )}
+
+          {/* 5. Storage Information */}
+          {renderSectionHeader('storage', 'Storage Information')}
+          {!collapsed.storage && (
+            <View style={styles.sectionBody}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Open Temporary Local Storage cache grid"
+                onPress={() => navigation.navigate('TempCacheGrid')}
+                style={styles.row}
+              >
+                <Text style={[typography.bodyMd, { color: theme.onSurfaceVariant }]}>
+                  Temporary Local Storage
+                </Text>
+                <View style={styles.editableValue}>
+                  <Text style={[typography.monoSm, tabularNumsStyle, { color: theme.onSurface }]}>
+                    {formatBytes(storageStats.tempTotalBytes)} ({storageStats.tempPhotoCount})
+                  </Text>
+                  <Ionicons
+                    name="chevron-forward"
+                    size={16}
+                    color={theme.onSurfaceVariant}
+                  />
+                </View>
+              </Pressable>
+
+              {renderRow(
+                'Available Phone Storage',
+                formatBytes(storageStats.availableDiskBytes),
+                { mono: true }
+              )}
+
+              <View style={styles.galleryBlock}>
+                <View style={styles.row}>
+                  <Text style={[typography.bodyMd, { color: theme.onSurface }]}>
+                    Also save in Gallery
+                  </Text>
+                  <GlassToggle
+                    themeMode={settings.theme}
+                    value={settings.saveToGallery}
+                    accessibilityLabel="Also save in Gallery"
+                    onValueChange={(val) => {
+                      void updateAppSettings({ saveToGallery: val });
+                    }}
+                  />
+                </View>
+                <Text style={[typography.bodySm, { color: theme.onSurfaceVariant }]}>
+                  Keep off to store photos privately in Click only without adding them to your Android gallery.
+                </Text>
+              </View>
+            </View>
+          )}
+
+          {/* 6. Security */}
+          {renderSectionHeader('security', 'Security')}
+          {!collapsed.security && (
+            <View style={styles.sectionBody}>
+              {renderRow(
+                'Device Registration',
+                settings.isPaired ? 'Paired (Android Keystore)' : 'Not Paired'
+              )}
+
+              <GlassButton
+                themeMode={settings.theme}
+                title="Pair / Re-pair Device"
+                leftIcon={
+                  <Ionicons name="link-outline" size={17} color={theme.onSurface} />
+                }
+                onPress={() => setPairModalOpen(true)}
+                style={styles.fullButton}
+              />
+
+              <GlassButton
+                themeMode={settings.theme}
+                title="Rotate Device Token"
+                disabled={!settings.isPaired}
+                loading={isRotatingToken}
+                leftIcon={
+                  <Ionicons name="key-outline" size={17} color={theme.onSurface} />
+                }
+                onPress={() => {
+                  void handleRotateToken();
+                }}
+                style={styles.secondaryButton}
+              />
+
+              {rotateFeedback && (
+                <Text
+                  style={[
+                    typography.bodySm,
+                    {
+                      color: rotateFeedback.ok ? brandColors.syncSage : theme.error,
+                      marginTop: spacing.gutterSm,
+                    },
+                  ]}
+                >
+                  {rotateFeedback.message}
+                </Text>
+              )}
+            </View>
+          )}
+
+          {/* 7. About */}
+          {renderSectionHeader('about', 'About')}
+          {!collapsed.about && (
+            <View style={styles.sectionBody}>
+              {renderRow('Application', 'Click')}
+              {renderRow('App Version', 'v1.0.0', { mono: true })}
+              {renderRow('Server API Version', 'v1', { mono: true })}
+            </View>
+          )}
+        </ScrollView>
+      </AmbientCanvas>
+
+      {/* Absolute-positioned overlay rendered outside BlurTargetView for real Android blur sampling */}
+      <PairServerModal
+        visible={pairModalOpen}
+        themeMode={settings.theme}
+        blurTarget={blurTargetRef}
+        initialServerUrl={settings.serverUrl}
+        initialDeviceName={settings.deviceName}
+        isSubmitting={isPairing}
+        onClose={() => setPairModalOpen(false)}
+        onSubmit={pairWithServer}
+      />
+    </View>
+  );
+};
+
+const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+  },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingBottom: spacing.gutterMd,
+  },
+  headerLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.gutterMd,
+  },
+  backButton: {
+    width: 34,
+    height: 34,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  themeButton: {
+    width: 40,
+    height: 40,
+  },
+  scrollContent: {
+    paddingHorizontal: spacing.pageMargin,
+  },
+  sectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.gutterMd,
+    marginTop: spacing.section,
+    marginBottom: spacing.gutterSm,
+  },
+  hairline: {
+    flex: 1,
+    height: 1,
+  },
+  sectionBody: {
+    gap: spacing.gutterMd,
+    paddingVertical: spacing.gutterXs,
+  },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.gutterMd,
+    minHeight: 32,
+  },
+  rowValue: {
+    maxWidth: '58%',
+    textAlign: 'right',
+  },
+  editableValue: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.gutterXs,
+    maxWidth: '62%',
+  },
+  inlineEditor: {
+    gap: spacing.gutterSm,
+    paddingVertical: spacing.gutterXs,
+  },
+  inlineInput: {
+    paddingVertical: spacing.gutterSm,
+    borderBottomWidth: 1,
+  },
+  inlineActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: spacing.gutterSm,
+  },
+  smallPill: {
+    minHeight: 36,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderRadius: radii.full,
+  },
+  fullButton: {
+    marginTop: spacing.gutterXs,
+  },
+  secondaryButton: {
+    marginTop: spacing.gutterXs,
+  },
+  galleryBlock: {
+    gap: spacing.gutterXs,
+  },
+});

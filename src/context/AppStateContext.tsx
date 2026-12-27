@@ -1,0 +1,469 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { AppState } from 'react-native';
+import * as Device from 'expo-device';
+import {
+  deletePhotoRecord,
+  getCachedPhotos,
+  getClearablePhotos,
+  getSettings,
+  getSyncStats,
+  initDatabase,
+  insertPhoto,
+  updateSettings,
+} from '../db/database';
+import {
+  getDeviceMe,
+  normalizeServerUrl,
+  pairDevice,
+  rotateDeviceToken,
+} from '../services/apiClient';
+import {
+  computeSha256,
+  deleteTempFile,
+  ensureTempDirectory,
+  getFileSize,
+  getStorageStats,
+  saveToDeviceGalleryIfEnabled,
+} from '../services/storageService';
+import { syncScheduler } from '../services/syncScheduler';
+import type { StatusDotState } from '../components/StatusDot';
+import type {
+  AppSettings,
+  QueuedPhotoRecord,
+  StorageStats,
+  SyncStats,
+} from '../types/click';
+
+const INITIAL_SETTINGS: AppSettings = {
+  theme: 'dark',
+  serverUrl: '',
+  serverId: '',
+  deviceId: '',
+  deviceName: Device.deviceName || Device.modelName || 'Android Device',
+  isPaired: false,
+  isRegistered: false,
+  allowWifi: true,
+  allowMobileData: true,
+  autoSync: true,
+  saveToGallery: false,
+  lastSyncedAt: null,
+  lastServerConnectionAt: null,
+  lastConnectionStatus: 'Not Connected',
+  lastConnectionError: null,
+  uploadedCount: 0,
+};
+
+const INITIAL_SYNC_STATS: SyncStats = {
+  waitingCount: 0,
+  uploadingCount: 0,
+  uploadedCount: 0,
+  failedCount: 0,
+  lastSyncedAt: null,
+  lastServerConnectionAt: null,
+};
+
+const INITIAL_STORAGE_STATS: StorageStats = {
+  tempPhotoCount: 0,
+  tempTotalBytes: 0,
+  availableDiskBytes: 0,
+};
+
+export interface AcceptedTempCapture {
+  id: string;
+  fileName: string;
+  localUri: string;
+  sizeBytes: number;
+}
+
+interface AppStateContextValue {
+  isHydrated: boolean;
+  settings: AppSettings;
+  syncStats: SyncStats;
+  storageStats: StorageStats;
+  cachedPhotos: QueuedPhotoRecord[];
+  statusDotState: StatusDotState;
+  statusSummaryText: string;
+  isTestingConnection: boolean;
+  isPairing: boolean;
+  isRotatingToken: boolean;
+  refreshAll: () => Promise<void>;
+  toggleTheme: () => Promise<void>;
+  updateAppSettings: (partial: Partial<AppSettings>) => Promise<void>;
+  testServerConnection: () => Promise<{ ok: boolean; message: string }>;
+  pairWithServer: (
+    serverUrl: string,
+    pairingCode: string,
+    deviceName: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  rotateToken: () => Promise<{ ok: boolean; message: string }>;
+  acceptCapturedPhoto: (capture: AcceptedTempCapture) => Promise<void>;
+  clearVerifiedCache: () => Promise<{ clearedCount: number; protectedCount: number }>;
+}
+
+const AppStateContext = createContext<AppStateContextValue | null>(null);
+
+export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [isHydrated, setIsHydrated] = useState(false);
+  const [settings, setSettings] = useState<AppSettings>(INITIAL_SETTINGS);
+  const [syncStats, setSyncStats] = useState<SyncStats>(INITIAL_SYNC_STATS);
+  const [storageStats, setStorageStats] = useState<StorageStats>(INITIAL_STORAGE_STATS);
+  const [cachedPhotos, setCachedPhotos] = useState<QueuedPhotoRecord[]>([]);
+  const [isTestingConnection, setIsTestingConnection] = useState(false);
+  const [isPairing, setIsPairing] = useState(false);
+  const [isRotatingToken, setIsRotatingToken] = useState(false);
+
+  const refreshAll = useCallback(async () => {
+    const [nextSettings, nextSyncStats, nextCached] = await Promise.all([
+      getSettings(),
+      getSyncStats(),
+      getCachedPhotos(),
+    ]);
+    const nextStorage = getStorageStats();
+    setSettings(nextSettings);
+    setSyncStats(nextSyncStats);
+    setStorageStats(nextStorage);
+    setCachedPhotos(nextCached);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+
+    (async () => {
+      try {
+        ensureTempDirectory();
+        await initDatabase();
+        if (!active) return;
+        await refreshAll();
+      } finally {
+        if (active) {
+          setIsHydrated(true);
+        }
+      }
+    })();
+
+    const unsubscribeSync = syncScheduler.subscribe(() => {
+      void refreshAll();
+    });
+
+    const appStateSub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        void refreshAll();
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubscribeSync();
+      appStateSub.remove();
+    };
+  }, [refreshAll]);
+
+  const toggleTheme = useCallback(async () => {
+    const nextTheme = settings.theme === 'dark' ? 'light' : 'dark';
+    const updated = await updateSettings({ theme: nextTheme });
+    setSettings(updated);
+  }, [settings.theme]);
+
+  const updateAppSettings = useCallback(
+    async (partial: Partial<AppSettings>) => {
+      const updated = await updateSettings(partial);
+      setSettings(updated);
+      const nextSyncStats = await getSyncStats();
+      setSyncStats(nextSyncStats);
+    },
+    []
+  );
+
+  const testServerConnection = useCallback(async (): Promise<{ ok: boolean; message: string }> => {
+    setIsTestingConnection(true);
+    try {
+      const current = await getSettings();
+      const normalized = normalizeServerUrl(current.serverUrl);
+      if (!normalized) {
+        const message = 'Server URL not configured';
+        await updateSettings({
+          lastConnectionStatus: 'Not Connected',
+          lastConnectionError: message,
+        });
+        await refreshAll();
+        return { ok: false, message };
+      }
+
+      const res = await getDeviceMe(normalized);
+      if (!res.ok) {
+        await updateSettings({
+          lastConnectionStatus: 'Not Connected',
+          lastConnectionError: res.error,
+        });
+        await refreshAll();
+        return { ok: false, message: res.error };
+      }
+
+      const now = Date.now();
+      await updateSettings({
+        serverId: res.data.serverId || current.serverId,
+        deviceId: res.data.deviceId || current.deviceId,
+        deviceName: res.data.deviceName || current.deviceName,
+        isPaired: true,
+        isRegistered: res.data.registered,
+        lastConnectionStatus: 'Connected',
+        lastConnectionError: null,
+        lastServerConnectionAt: now,
+      });
+      await refreshAll();
+      return { ok: true, message: 'Connected to server' };
+    } finally {
+      setIsTestingConnection(false);
+    }
+  }, [refreshAll]);
+
+  const pairWithServer = useCallback(
+    async (
+      serverUrl: string,
+      pairingCode: string,
+      deviceName: string
+    ): Promise<{ ok: boolean; error?: string }> => {
+      setIsPairing(true);
+      try {
+        const res = await pairDevice({ serverUrl, pairingCode, deviceName });
+        if (!res.ok) {
+          await updateSettings({
+            lastConnectionStatus: 'Not Connected',
+            lastConnectionError: res.error,
+          });
+          await refreshAll();
+          return { ok: false, error: res.error };
+        }
+
+        const normalizedUrl = normalizeServerUrl(serverUrl) ?? serverUrl.trim();
+        const now = Date.now();
+        await updateSettings({
+          serverUrl: normalizedUrl,
+          serverId: res.data.serverId,
+          deviceId: res.data.deviceId,
+          deviceName: deviceName.trim() || settings.deviceName,
+          isPaired: true,
+          isRegistered: true,
+          lastConnectionStatus: 'Connected',
+          lastConnectionError: null,
+          lastServerConnectionAt: now,
+        });
+        await refreshAll();
+        void syncScheduler.enqueueSync();
+        return { ok: true };
+      } finally {
+        setIsPairing(false);
+      }
+    },
+    [refreshAll, settings.deviceName]
+  );
+
+  const rotateToken = useCallback(async (): Promise<{ ok: boolean; message: string }> => {
+    setIsRotatingToken(true);
+    try {
+      const current = await getSettings();
+      const res = await rotateDeviceToken(current.serverUrl);
+      if (!res.ok) {
+        await updateSettings({
+          lastConnectionStatus: 'Not Connected',
+          lastConnectionError: res.error,
+        });
+        await refreshAll();
+        return { ok: false, message: res.error };
+      }
+
+      const now = Date.now();
+      await updateSettings({
+        lastConnectionStatus: 'Connected',
+        lastConnectionError: null,
+        lastServerConnectionAt: now,
+      });
+      await refreshAll();
+      return { ok: true, message: 'Device token rotated' };
+    } finally {
+      setIsRotatingToken(false);
+    }
+  }, [refreshAll]);
+
+  const acceptCapturedPhoto = useCallback(
+    async (capture: AcceptedTempCapture) => {
+      const [sha256, currentSettings] = await Promise.all([
+        computeSha256(capture.localUri),
+        getSettings(),
+      ]);
+      const actualSize = getFileSize(capture.localUri) || capture.sizeBytes;
+      const now = Date.now();
+
+      await insertPhoto({
+        id: capture.id,
+        localUri: capture.localUri,
+        fileName: capture.fileName,
+        sizeBytes: actualSize,
+        sha256,
+        status: 'QUEUED',
+        serverUploadId: null,
+        errorMessage: null,
+        retryCount: 0,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      if (currentSettings.saveToGallery) {
+        await saveToDeviceGalleryIfEnabled(capture.localUri, true);
+      }
+
+      await refreshAll();
+      void syncScheduler.enqueueSync();
+    },
+    [refreshAll]
+  );
+
+  const clearVerifiedCache = useCallback(async (): Promise<{
+    clearedCount: number;
+    protectedCount: number;
+  }> => {
+    const clearable = await getClearablePhotos();
+    let clearedCount = 0;
+
+    for (const item of clearable) {
+      deleteTempFile(item.localUri);
+      await deletePhotoRecord(item.id);
+      clearedCount += 1;
+    }
+
+    const remaining = await getCachedPhotos();
+    const protectedCount = remaining.filter(
+      (item) =>
+        item.status === 'QUEUED' ||
+        item.status === 'UPLOADING' ||
+        item.status === 'FAILED'
+    ).length;
+
+    await refreshAll();
+    return { clearedCount, protectedCount };
+  }, [refreshAll]);
+
+  const { statusDotState, statusSummaryText } = useMemo<{
+    statusDotState: StatusDotState;
+    statusSummaryText: string;
+  }>(() => {
+    const pendingTotal =
+      syncStats.waitingCount + syncStats.uploadingCount + syncStats.failedCount;
+    const isConnected =
+      settings.isPaired &&
+      Boolean(normalizeServerUrl(settings.serverUrl)) &&
+      settings.lastConnectionStatus === 'Connected';
+
+    if (pendingTotal > 0) {
+      const countLabel = `${pendingTotal} ${pendingTotal === 1 ? 'photo' : 'photos'} queued`;
+      if (!normalizeServerUrl(settings.serverUrl)) {
+        return {
+          statusDotState: 'blue',
+          statusSummaryText: `Not connected — server not configured (${countLabel})`,
+        };
+      }
+      if (!settings.isPaired) {
+        return {
+          statusDotState: 'blue',
+          statusSummaryText: `Not paired — ${countLabel}`,
+        };
+      }
+      if (!isConnected) {
+        return {
+          statusDotState: 'blue',
+          statusSummaryText: `Server unreachable — ${countLabel}`,
+        };
+      }
+      if (syncStats.uploadingCount > 0) {
+        return {
+          statusDotState: 'blue',
+          statusSummaryText: `Uploading ${syncStats.uploadingCount} · ${syncStats.waitingCount} waiting`,
+        };
+      }
+      return {
+        statusDotState: 'blue',
+        statusSummaryText: `${countLabel} for backup`,
+      };
+    }
+
+    if (!normalizeServerUrl(settings.serverUrl) || !settings.isPaired) {
+      return {
+        statusDotState: 'red',
+        statusSummaryText: 'Not connected — server not configured',
+      };
+    }
+
+    if (!isConnected) {
+      return {
+        statusDotState: 'red',
+        statusSummaryText: settings.lastConnectionError || 'Not connected — server unreachable',
+      };
+    }
+
+    return {
+      statusDotState: 'green',
+      statusSummaryText: 'Connected — all photos backed up',
+    };
+  }, [
+    settings.isPaired,
+    settings.lastConnectionError,
+    settings.lastConnectionStatus,
+    settings.serverUrl,
+    syncStats.failedCount,
+    syncStats.uploadingCount,
+    syncStats.waitingCount,
+  ]);
+
+  const value = useMemo<AppStateContextValue>(
+    () => ({
+      isHydrated,
+      settings,
+      syncStats,
+      storageStats,
+      cachedPhotos,
+      statusDotState,
+      statusSummaryText,
+      isTestingConnection,
+      isPairing,
+      isRotatingToken,
+      refreshAll,
+      toggleTheme,
+      updateAppSettings,
+      testServerConnection,
+      pairWithServer,
+      rotateToken,
+      acceptCapturedPhoto,
+      clearVerifiedCache,
+    }),
+    [
+      isHydrated,
+      settings,
+      syncStats,
+      storageStats,
+      cachedPhotos,
+      statusDotState,
+      statusSummaryText,
+      isTestingConnection,
+      isPairing,
+      isRotatingToken,
+      refreshAll,
+      toggleTheme,
+      updateAppSettings,
+      testServerConnection,
+      pairWithServer,
+      rotateToken,
+      acceptCapturedPhoto,
+      clearVerifiedCache,
+    ]
+  );
+
+  return <AppStateContext.Provider value={value}>{children}</AppStateContext.Provider>;
+};
+
+export function useAppState(): AppStateContextValue {
+  const ctx = useContext(AppStateContext);
+  if (!ctx) {
+    throw new Error('useAppState must be used within AppStateProvider');
+  }
+  return ctx;
+}
