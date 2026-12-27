@@ -2,7 +2,7 @@
   "expo": {
     "name": "Click",
     "slug": "click",
-    "version": "1.0.5",
+    "version": "1.1.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -39,7 +39,8 @@
       "expo-sqlite",
       "expo-secure-store",
       "expo-status-bar",
-      "expo-font"
+      "expo-font",
+      "expo-sharing"
     ]
   }
 }

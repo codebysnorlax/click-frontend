@@ -101,6 +101,10 @@ interface AppStateContextValue {
   rotateToken: () => Promise<{ ok: boolean; message: string }>;
   acceptCapturedPhoto: (capture: AcceptedTempCapture) => Promise<{ galleryError?: string }>;
   clearVerifiedCache: () => Promise<{ clearedCount: number; protectedCount: number }>;
+  deleteSelectedCachedPhotos: (
+    ids: string[]
+  ) => Promise<{ deletedCount: number; unsyncedDeletedCount: number }>;
+  forceClearAllCache: () => Promise<{ deletedCount: number; unsyncedDeletedCount: number }>;
 }
 
 const AppStateContext = createContext<AppStateContextValue | null>(null);
@@ -392,6 +396,51 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return { clearedCount, protectedCount };
   }, [refreshAll]);
 
+  const removeCacheRecords = useCallback(
+    async (
+      records: QueuedPhotoRecord[]
+    ): Promise<{ deletedCount: number; unsyncedDeletedCount: number }> => {
+      let deletedCount = 0;
+      let unsyncedDeletedCount = 0;
+
+      for (const record of records) {
+        if (record.status !== 'SERVER_VERIFIED' && record.status !== 'COMPLETED') {
+          unsyncedDeletedCount += 1;
+        }
+        deleteTempFile(record.localUri);
+        await deletePhotoRecord(record.id);
+        deletedCount += 1;
+      }
+
+      await refreshAll();
+      return { deletedCount, unsyncedDeletedCount };
+    },
+    [refreshAll]
+  );
+
+  const deleteSelectedCachedPhotos = useCallback(
+    async (
+      ids: string[]
+    ): Promise<{ deletedCount: number; unsyncedDeletedCount: number }> => {
+      if (ids.length === 0) {
+        return { deletedCount: 0, unsyncedDeletedCount: 0 };
+      }
+      const idSet = new Set(ids);
+      const cached = await getCachedPhotos();
+      const targets = cached.filter((record) => idSet.has(record.id));
+      return removeCacheRecords(targets);
+    },
+    [removeCacheRecords]
+  );
+
+  const forceClearAllCache = useCallback(async (): Promise<{
+    deletedCount: number;
+    unsyncedDeletedCount: number;
+  }> => {
+    const allCached = await getCachedPhotos();
+    return removeCacheRecords(allCached);
+  }, [removeCacheRecords]);
+
   const { statusDotState, statusSummaryText } = useMemo<{
     statusDotState: StatusDotState;
     statusSummaryText: string;
@@ -502,6 +551,8 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       rotateToken,
       acceptCapturedPhoto,
       clearVerifiedCache,
+      deleteSelectedCachedPhotos,
+      forceClearAllCache,
     }),
     [
       isHydrated,
@@ -523,6 +574,8 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       rotateToken,
       acceptCapturedPhoto,
       clearVerifiedCache,
+      deleteSelectedCachedPhotos,
+      forceClearAllCache,
     ]
   );
 

@@ -1,6 +1,7 @@
 import React, { ComponentRef, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
+  AppState,
   Easing,
   LayoutChangeEvent,
   Pressable,
@@ -74,12 +75,15 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   const [aspectRatio, setAspectRatio] = useState<CameraAspectOption>('3:4');
   const [timerSeconds, setTimerSeconds] = useState<CameraTimerOption>(0);
   const [flashMode, setFlashMode] = useState<CameraFlashOption>('off');
+  const [isAppActive, setIsAppActive] = useState(AppState.currentState === 'active');
   const [cameraReady, setCameraReady] = useState(false);
   const [isCapturing, setIsCapturing] = useState(false);
   const [countdownRemaining, setCountdownRemaining] = useState<number | null>(null);
   const [showStatusTooltip, setShowStatusTooltip] = useState(false);
   const [pendingCapture, setPendingCapture] = useState<PendingCapture | null>(null);
   const [captureError, setCaptureError] = useState<string | null>(null);
+
+  const shouldMountCamera = isFocused && isAppActive;
 
   const cancelActiveCountdown = useCallback(() => {
     if (timerHandleRef.current) {
@@ -136,6 +140,22 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
       }
     };
   }, []);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      setIsAppActive(nextState === 'active');
+    });
+    return () => {
+      subscription.remove();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!shouldMountCamera) {
+      setCameraReady(false);
+      cancelActiveCountdown();
+    }
+  }, [cancelActiveCountdown, shouldMountCamera]);
 
   useFocusEffect(
     useCallback(() => {
@@ -388,17 +408,19 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
           collapsable={false}
           style={[styles.viewfinderFrame, viewfinderDimensions]}
         >
-          <CameraView
-            ref={cameraRef}
-            style={StyleSheet.absoluteFill}
-            facing={facing}
-            mirror={facing === 'front'}
-            animateShutter={false}
-            flash={flashMode}
-            ratio={mapAspectToCameraRatio(aspectRatio)}
-            mode="picture"
-            onCameraReady={() => setCameraReady(true)}
-          />
+          {shouldMountCamera ? (
+            <CameraView
+              ref={cameraRef}
+              style={StyleSheet.absoluteFill}
+              facing={facing}
+              mirror={facing === 'front'}
+              animateShutter={false}
+              flash={flashMode}
+              ratio={mapAspectToCameraRatio(aspectRatio)}
+              mode="picture"
+              onCameraReady={() => setCameraReady(true)}
+            />
+          ) : null}
         </View>
       </View>
 
