@@ -1,5 +1,7 @@
 import React, { useCallback, useRef, useState } from 'react';
 import {
+  Image,
+  Linking,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -37,6 +39,10 @@ type SectionKey =
   | 'storage'
   | 'security'
   | 'about';
+
+const DEVELOPER_NAME = 'Ravi Ranjan Sharma';
+const DEVELOPER_AVATAR_URL = 'https://github.com/codebysnorlax.png';
+const DEVELOPER_INSTAGRAM_URL = 'https://www.instagram.com/nr_snorlax/';
 
 function formatTimestamp(ts: number | null): string {
   if (!ts) return 'Never';
@@ -98,12 +104,19 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
   } | null>(null);
   const [galleryError, setGalleryError] = useState<string | null>(null);
   const [pairModalOpen, setPairModalOpen] = useState(false);
+  const [developerAvatarFailed, setDeveloperAvatarFailed] = useState(false);
 
   useFocusEffect(
     useCallback(() => {
       void refreshAll();
     }, [refreshAll])
   );
+
+  const handleOpenDeveloperInstagram = useCallback(() => {
+    void Linking.openURL(DEVELOPER_INSTAGRAM_URL).catch(() => {
+      // Ignore if no handler is available for external URLs
+    });
+  }, []);
 
   const toggleSection = (key: SectionKey) => {
     setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -642,9 +655,58 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
           {!collapsed.about && (
             <View style={styles.sectionBody}>
               {renderRow('Application', 'Click')}
-              {renderRow('App Version', 'v01.01.03', { mono: true })}
+              {renderRow('App Version', 'v01.01.04', { mono: true })}
               {/* Populated once the server API version endpoint is available */}
               {renderRow('Server API Version', 'v--.--.--', { mono: true })}
+              <View style={styles.row}>
+                <Text style={[typography.bodyMd, { color: theme.onSurfaceVariant }]}>
+                  Developer
+                </Text>
+                <Pressable
+                  accessibilityRole="link"
+                  accessibilityLabel={`Open ${DEVELOPER_NAME} Instagram profile`}
+                  onPress={handleOpenDeveloperInstagram}
+                  hitSlop={6}
+                  style={({ pressed }) => [
+                    styles.developerLink,
+                    pressed && { opacity: 0.65 },
+                  ]}
+                >
+                  {developerAvatarFailed ? (
+                    <View
+                      style={[
+                        styles.developerAvatarFallback,
+                        {
+                          backgroundColor: theme.surfaceContainerHigh,
+                          borderColor: theme.specularBorder,
+                        },
+                      ]}
+                    >
+                      <Feather name="user" size={13} color={theme.onSurfaceVariant} />
+                    </View>
+                  ) : (
+                    <Image
+                      source={{ uri: DEVELOPER_AVATAR_URL }}
+                      onError={() => setDeveloperAvatarFailed(true)}
+                      style={[
+                        styles.developerAvatar,
+                        { borderColor: theme.specularBorder },
+                      ]}
+                    />
+                  )}
+                  <Text
+                    numberOfLines={1}
+                    style={[typography.bodyMd, { color: theme.onSurface, flexShrink: 1 }]}
+                  >
+                    {DEVELOPER_NAME}
+                  </Text>
+                  <Feather
+                    name="arrow-up-right"
+                    size={13}
+                    color={theme.onSurfaceVariant}
+                  />
+                </Pressable>
+              </View>
             </View>
           )}
         </ScrollView>
@@ -752,5 +814,25 @@ const styles = StyleSheet.create({
   },
   galleryBlock: {
     gap: spacing.gutterXs,
+  },
+  developerLink: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.gutterXs,
+    maxWidth: '72%',
+  },
+  developerAvatar: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  developerAvatarFallback: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });
