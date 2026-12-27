@@ -287,15 +287,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginLeft: spacing.gutterSm,
     gap: spacing.gutterMd,
-    paddingHorizontal: spacing.gutterSm,
     paddingVertical: 4,
-    borderRadius: radii.full,
-    backgroundColor: 'rgba(10, 13, 18, 0.42)',
   },
   divider: {
     width: 1,
     height: 14,
-    backgroundColor: 'rgba(255, 255, 255, 0.24)',
+    backgroundColor: 'rgba(255, 255, 255, 0.25)',
     marginRight: 2,
   },
   choiceItem: {

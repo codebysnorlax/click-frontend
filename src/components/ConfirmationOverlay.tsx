@@ -7,6 +7,7 @@ import {
   Pressable,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -15,10 +16,8 @@ import type { AcceptedTempCapture } from '../context/AppStateContext';
 import {
   blurTokens,
   brandColors,
-  getTheme,
   radii,
   spacing,
-  tabularNumsStyle,
   typography,
 } from '../theme/tokens';
 
@@ -29,6 +28,7 @@ interface ConfirmationOverlayProps {
 }
 
 const CONFIRMATION_DURATION_MS = 5000;
+const CANCEL_ROSE = '#E5A1A1';
 
 /**
  * 5-second Photo Confirmation Overlay matching `photo_confirmation_overlay/screen.png`.
@@ -41,23 +41,22 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
   onAccepted,
 }) => {
   const insets = useSafeAreaInsets();
-  const darkTheme = getTheme('dark');
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
 
   const settledRef = useRef<boolean>(false);
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const tickRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fillAnim = useRef(new Animated.Value(0)).current;
-  const [secondsLeft, setSecondsLeft] = useState<number>(5);
   const [isSettling, setIsSettling] = useState<boolean>(false);
+
+  const maxFrameWidth = screenWidth - spacing.pageMargin * 2;
+  const maxFrameHeight = screenHeight * 0.72;
+  const frameWidth = Math.min(maxFrameWidth, maxFrameHeight * (3 / 4));
+  const frameHeight = frameWidth * (4 / 3);
 
   const clearTimers = useCallback(() => {
     if (timeoutRef.current) {
       clearTimeout(timeoutRef.current);
       timeoutRef.current = null;
-    }
-    if (tickRef.current) {
-      clearTimeout(tickRef.current);
-      tickRef.current = null;
     }
     fillAnim.stopAnimation();
   }, [fillAnim]);
@@ -91,7 +90,6 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
 
     settledRef.current = false;
     setIsSettling(false);
-    setSecondsLeft(5);
     fillAnim.setValue(0);
 
     Animated.timing(fillAnim, {
@@ -104,16 +102,6 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
     timeoutRef.current = setTimeout(() => {
       handleSettle('accept');
     }, CONFIRMATION_DURATION_MS);
-
-    const scheduleTick = (remaining: number) => {
-      if (remaining <= 1) return;
-      tickRef.current = setTimeout(() => {
-        const next = remaining - 1;
-        setSecondsLeft(next);
-        scheduleTick(next);
-      }, 1000);
-    };
-    scheduleTick(5);
 
     const backSub = BackHandler.addEventListener('hardwareBackPress', () => {
       handleSettle('cancel');
@@ -150,31 +138,28 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
         style={[
           styles.content,
           {
-            paddingTop: insets.top + spacing.gutterXl,
+            paddingTop: insets.top + spacing.gutterLg,
             paddingBottom: insets.bottom + spacing.gutterXl,
           },
         ]}
       >
-        {/* Borderless rounded photo frame */}
-        <View style={styles.frameShadow}>
-          <View style={styles.frameClip}>
-            <Image
-              source={{ uri: capture.localUri }}
-              style={styles.previewImage}
-              resizeMode="cover"
-            />
+        {/* Centered 3:4 borderless rounded photo frame */}
+        <View style={styles.frameArea}>
+          <View
+            style={[
+              styles.frameShadow,
+              { width: frameWidth, height: frameHeight },
+            ]}
+          >
+            <View style={styles.frameClip}>
+              <Image
+                source={{ uri: capture.localUri }}
+                style={styles.previewImage}
+                resizeMode="cover"
+              />
+            </View>
           </View>
         </View>
-
-        <Text
-          style={[
-            typography.labelMd,
-            tabularNumsStyle,
-            { color: darkTheme.onSurfaceVariant, marginTop: spacing.gutterMd },
-          ]}
-        >
-          Auto-saving in {secondsLeft}s
-        </Text>
 
         {/* Cancel / Done Optical Glass pills */}
         <View style={styles.actionsRow}>
@@ -191,8 +176,8 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
           >
             <View style={styles.pillTopSpec} />
             <View style={styles.pillContent}>
-              <Ionicons name="close" size={18} color="#F2B8B8" />
-              <Text style={[typography.labelLg, { color: brandColors.glassWhite }]}>
+              <Ionicons name="close" size={18} color={CANCEL_ROSE} />
+              <Text style={[typography.labelLg, { color: CANCEL_ROSE }]}>
                 Cancel
               </Text>
             </View>
@@ -243,10 +228,13 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
   },
-  frameShadow: {
+  frameArea: {
     flex: 1,
     width: '100%',
-    marginTop: spacing.gutterMd,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  frameShadow: {
     shadowColor: '#000000',
     shadowOffset: { width: 0, height: 18 },
     shadowOpacity: 0.68,
@@ -267,6 +255,7 @@ const styles = StyleSheet.create({
   actionsRow: {
     flexDirection: 'row',
     width: '100%',
+    maxWidth: 340,
     gap: spacing.gutterMd,
     marginTop: spacing.gutterLg,
     marginBottom: spacing.gutterSm,
@@ -283,7 +272,7 @@ const styles = StyleSheet.create({
   },
   cancelPill: {
     backgroundColor: 'rgba(28, 22, 26, 0.72)',
-    borderColor: 'rgba(194, 109, 109, 0.45)',
+    borderColor: 'rgba(229, 161, 161, 0.38)',
   },
   donePill: {
     backgroundColor: 'rgba(24, 46, 36, 0.68)',

@@ -1,7 +1,15 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Pressable,
+  StyleSheet,
+  Text,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import { CameraView, CameraType, CameraRatio, useCameraPermissions } from 'expo-camera';
+import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
+import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { AmbientCanvas } from '../components/AmbientCanvas';
@@ -22,22 +30,25 @@ import type {
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Camera'>;
 
-function mapAspectToCameraRatio(option: CameraAspectOption): CameraRatio | undefined {
+const SHUTTER_TICKS = Array.from({ length: 24 }, (_, idx) => idx * 15);
+
+function mapAspectToCameraRatio(option: CameraAspectOption): CameraRatio {
   switch (option) {
+    case 'Full':
     case '9:16':
       return '16:9';
-    case '3:4':
-      return '4:3';
     case '1:1':
       return '1:1';
-    case 'Full':
+    case '3:4':
     default:
-      return undefined;
+      return '4:3';
   }
 }
 
 export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   const insets = useSafeAreaInsets();
+  const isFocused = useIsFocused();
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const { statusDotState, statusSummaryText, acceptCapturedPhoto } = useAppState();
   const [permission, requestPermission] = useCameraPermissions();
 
@@ -46,7 +57,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   const darkTheme = getTheme('dark');
 
   const [facing, setFacing] = useState<CameraType>('back');
-  const [aspectRatio, setAspectRatio] = useState<CameraAspectOption>('Full');
+  const [aspectRatio, setAspectRatio] = useState<CameraAspectOption>('3:4');
   const [timerSeconds, setTimerSeconds] = useState<CameraTimerOption>(0);
   const [flashMode, setFlashMode] = useState<CameraFlashOption>('off');
   const [cameraReady, setCameraReady] = useState(false);
@@ -56,6 +67,15 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   const [pendingCapture, setPendingCapture] = useState<AcceptedTempCapture | null>(null);
   const [captureError, setCaptureError] = useState<string | null>(null);
 
+  const cancelActiveCountdown = useCallback(() => {
+    if (timerHandleRef.current) {
+      clearTimeout(timerHandleRef.current);
+      timerHandleRef.current = null;
+    }
+    setCountdownRemaining(null);
+    setIsCapturing(false);
+  }, []);
+
   useEffect(() => {
     return () => {
       if (timerHandleRef.current) {
@@ -63,6 +83,34 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
       }
     };
   }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      return () => {
+        cancelActiveCountdown();
+      };
+    }, [cancelActiveCountdown])
+  );
+
+  const viewfinderDimensions = useMemo(() => {
+    switch (aspectRatio) {
+      case 'Full':
+        return { width: screenWidth, height: screenHeight };
+      case '9:16':
+        return {
+          width: screenWidth,
+          height: Math.min(screenHeight, screenWidth * (16 / 9)),
+        };
+      case '1:1':
+        return { width: screenWidth, height: screenWidth };
+      case '3:4':
+      default:
+        return {
+          width: screenWidth,
+          height: Math.min(screenHeight, screenWidth * (4 / 3)),
+        };
+    }
+  }, [aspectRatio, screenHeight, screenWidth]);
 
   const executeShutterCapture = useCallback(async () => {
     if (!cameraRef.current || !cameraReady || pendingCapture) {
@@ -92,11 +140,17 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   }, [cameraReady, pendingCapture]);
 
   const handleShutterPress = useCallback(() => {
-    if (isCapturing || pendingCapture || countdownRemaining !== null || !cameraReady) {
+    if (countdownRemaining !== null) {
+      cancelActiveCountdown();
+      return;
+    }
+
+    if (isCapturing || pendingCapture || !cameraReady) {
       return;
     }
 
     setShowStatusTooltip(false);
+    setCaptureError(null);
     setIsCapturing(true);
 
     if (timerSeconds === 0) {
@@ -119,6 +173,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
     stepCountdown(timerSeconds);
   }, [
     cameraReady,
+    cancelActiveCountdown,
     countdownRemaining,
     executeShutterCapture,
     isCapturing,
@@ -134,7 +189,10 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   const handleConfirmationAccepted = useCallback(
     async (capture: AcceptedTempCapture) => {
       setPendingCapture(null);
-      await acceptCapturedPhoto(capture);
+      const result = await acceptCapturedPhoto(capture);
+      if (result.galleryError) {
+        setCaptureError(result.galleryError);
+      }
     },
     [acceptCapturedPhoto]
   );
@@ -143,15 +201,23 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
     setFacing((prev) => (prev === 'back' ? 'front' : 'back'));
   }, []);
 
-  const shutterDisabled = isCapturing || Boolean(pendingCapture) || countdownRemaining !== null || !cameraReady;
+  const shutterDisabled =
+    (isCapturing && countdownRemaining === null) ||
+    Boolean(pendingCapture) ||
+    !cameraReady;
 
   if (!permission) {
-    return <AmbientCanvas themeMode="dark" />;
+    return (
+      <AmbientCanvas themeMode="dark">
+        {isFocused ? <StatusBar style="light" /> : null}
+      </AmbientCanvas>
+    );
   }
 
   if (!permission.granted) {
     return (
       <AmbientCanvas themeMode="dark" style={styles.permissionCanvas}>
+        {isFocused ? <StatusBar style="light" /> : null}
         <View style={[styles.permissionWrapper, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
           <GlassCard themeMode="dark" variant="modal" style={styles.permissionCard}>
             <View style={styles.permissionIconCircle}>
@@ -185,14 +251,31 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
 
   return (
     <View style={styles.root}>
-      <CameraView
-        ref={cameraRef}
-        style={StyleSheet.absoluteFill}
-        facing={facing}
-        flash={flashMode}
-        ratio={mapAspectToCameraRatio(aspectRatio)}
-        mode="picture"
-        onCameraReady={() => setCameraReady(true)}
+      {isFocused ? <StatusBar style="light" /> : null}
+
+      {/* Vertically centered viewfinder container on #0A0D12 obsidian canvas */}
+      <View style={styles.viewfinderStage}>
+        <View style={[styles.viewfinderFrame, viewfinderDimensions]}>
+          <CameraView
+            ref={cameraRef}
+            style={StyleSheet.absoluteFill}
+            facing={facing}
+            flash={flashMode}
+            ratio={mapAspectToCameraRatio(aspectRatio)}
+            mode="picture"
+            onCameraReady={() => setCameraReady(true)}
+          />
+        </View>
+      </View>
+
+      {/* Subtle top and bottom scrims behind controls */}
+      <View
+        pointerEvents="none"
+        style={[styles.topScrim, { height: insets.top + 88 }]}
+      />
+      <View
+        pointerEvents="none"
+        style={[styles.bottomScrim, { height: insets.bottom + 144 }]}
       />
 
       {/* Top Overlay Bar */}
@@ -240,69 +323,94 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
         </View>
       </View>
 
-      {/* Active Capture Countdown */}
+      {/* Active Capture Countdown (tapping shutter cancels) */}
       {countdownRemaining !== null && countdownRemaining > 0 && (
         <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.countdownOverlay]}>
           <Text style={styles.countdownText}>{countdownRemaining}</Text>
+          <Text style={[typography.bodySm, styles.countdownHint]}>
+            Tap shutter to cancel
+          </Text>
         </View>
       )}
 
-      {/* Capture Error Notice */}
+      {/* Capture / Gallery Error Notice */}
       {captureError && (
-        <View style={[styles.errorPillContainer, { bottom: insets.bottom + 124 }]}>
+        <View style={[styles.errorPillContainer, { bottom: insets.bottom + 132 }]}>
           <GlassCard themeMode="dark" borderRadius={radii.full} contentStyle={styles.errorPillContent}>
-            <Text style={[typography.bodySm, { color: darkTheme.error }]}>{captureError}</Text>
+            <Text style={[typography.bodySm, { color: darkTheme.error, textAlign: 'center' }]}>
+              {captureError}
+            </Text>
           </GlassCard>
         </View>
       )}
 
       {/* Bottom Optical Control Bar */}
       <View
+        pointerEvents="box-none"
         style={[
-          styles.bottomBar,
+          styles.bottomBarWrapper,
           {
             paddingBottom: insets.bottom + spacing.gutterXl,
             paddingHorizontal: spacing.gutterXl,
           },
         ]}
       >
-        <GlassButton
-          themeMode="dark"
-          variant="icon"
-          accessibilityLabel="Open Temporary Cache Grid"
-          onPress={() => {
-            setShowStatusTooltip(false);
-            navigation.navigate('TempCacheGrid');
-          }}
-          style={styles.sideControlButton}
-        >
-          <Ionicons name="cloud-outline" size={22} color={brandColors.glassWhite} />
-        </GlassButton>
+        <View style={styles.bottomBar}>
+          <GlassButton
+            themeMode="dark"
+            variant="icon"
+            accessibilityLabel="Open Temporary Cache Grid"
+            onPress={() => {
+              setShowStatusTooltip(false);
+              navigation.navigate('TempCacheGrid');
+            }}
+            style={styles.sideControlButton}
+          >
+            <Ionicons name="cloud-outline" size={21} color={brandColors.glassWhite} />
+          </GlassButton>
 
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Capture photo"
-          accessibilityState={{ disabled: shutterDisabled }}
-          disabled={shutterDisabled}
-          onPress={handleShutterPress}
-          style={({ pressed }) => [
-            styles.shutterOuter,
-            shutterDisabled && styles.shutterDisabled,
-            pressed && !shutterDisabled && styles.shutterPressed,
-          ]}
-        >
-          <View style={styles.shutterInner} />
-        </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={
+              countdownRemaining !== null ? 'Cancel countdown' : 'Capture photo'
+            }
+            accessibilityState={{ disabled: shutterDisabled }}
+            disabled={shutterDisabled}
+            onPress={handleShutterPress}
+            style={({ pressed }) => [
+              styles.shutterOuter,
+              shutterDisabled && styles.shutterDisabled,
+              pressed && !shutterDisabled && styles.shutterPressed,
+            ]}
+          >
+            <View pointerEvents="none" style={styles.shutterTickRing}>
+              {SHUTTER_TICKS.map((deg) => (
+                <View
+                  key={deg}
+                  style={[
+                    styles.shutterTickSlot,
+                    { transform: [{ rotate: `${deg}deg` }] },
+                  ]}
+                >
+                  <View style={styles.shutterTickMark} />
+                </View>
+              ))}
+            </View>
+            <View style={styles.shutterInner}>
+              <View style={styles.shutterInnerRing} />
+            </View>
+          </Pressable>
 
-        <GlassButton
-          themeMode="dark"
-          variant="icon"
-          accessibilityLabel="Flip camera lens"
-          onPress={toggleFacing}
-          style={styles.sideControlButton}
-        >
-          <Ionicons name="sync-outline" size={22} color={brandColors.glassWhite} />
-        </GlassButton>
+          <GlassButton
+            themeMode="dark"
+            variant="icon"
+            accessibilityLabel="Flip camera lens"
+            onPress={toggleFacing}
+            style={styles.sideControlButton}
+          >
+            <Ionicons name="sync-outline" size={21} color={brandColors.glassWhite} />
+          </GlassButton>
+        </View>
       </View>
 
       {/* 5-Second Photo Confirmation Overlay */}
@@ -319,6 +427,29 @@ const styles = StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: brandColors.obsidian,
+  },
+  viewfinderStage: {
+    ...StyleSheet.absoluteFill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  viewfinderFrame: {
+    overflow: 'hidden',
+    backgroundColor: brandColors.obsidian,
+  },
+  topScrim: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    backgroundColor: 'rgba(10, 13, 18, 0.34)',
+  },
+  bottomScrim: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    backgroundColor: 'rgba(10, 13, 18, 0.44)',
   },
   permissionCanvas: {
     justifyContent: 'center',
@@ -380,39 +511,71 @@ const styles = StyleSheet.create({
     textShadowOffset: { width: 0, height: 2 },
     textShadowRadius: 8,
   },
+  countdownHint: {
+    marginTop: spacing.gutterSm,
+    color: 'rgba(255, 255, 255, 0.8)',
+    textShadowColor: 'rgba(0, 0, 0, 0.8)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 4,
+  },
   errorPillContainer: {
     position: 'absolute',
     left: spacing.gutterXl,
     right: spacing.gutterXl,
     alignItems: 'center',
+    zIndex: 12,
   },
   errorPillContent: {
     paddingHorizontal: spacing.gutterLg,
     paddingVertical: spacing.gutterSm,
   },
-  bottomBar: {
+  bottomBarWrapper: {
     position: 'absolute',
     left: 0,
     right: 0,
     bottom: 0,
+    zIndex: 10,
+  },
+  bottomBar: {
+    width: '100%',
+    maxWidth: 320,
+    alignSelf: 'center',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    zIndex: 10,
   },
   sideControlButton: {
-    width: 52,
-    height: 52,
+    width: 48,
+    height: 48,
   },
   shutterOuter: {
-    width: 78,
-    height: 78,
-    borderRadius: 39,
-    borderWidth: 3,
-    borderColor: 'rgba(255, 255, 255, 0.72)',
-    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+    width: 80,
+    height: 80,
+    borderRadius: 40,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.42)',
+    backgroundColor: 'rgba(10, 13, 18, 0.42)',
     alignItems: 'center',
     justifyContent: 'center',
+    position: 'relative',
+  },
+  shutterTickRing: {
+    ...StyleSheet.absoluteFill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  shutterTickSlot: {
+    position: 'absolute',
+    width: 80,
+    height: 80,
+    alignItems: 'center',
+  },
+  shutterTickMark: {
+    width: 1.5,
+    height: 7,
+    marginTop: 1.5,
+    borderRadius: 1,
+    backgroundColor: 'rgba(255, 255, 255, 0.34)',
   },
   shutterInner: {
     width: 60,
@@ -420,7 +583,16 @@ const styles = StyleSheet.create({
     borderRadius: 30,
     backgroundColor: '#F3F6F9',
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.9)',
+    borderColor: 'rgba(255, 255, 255, 0.95)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  shutterInnerRing: {
+    width: 50,
+    height: 50,
+    borderRadius: 25,
+    borderWidth: 1,
+    borderColor: 'rgba(10, 13, 18, 0.14)',
   },
   shutterDisabled: {
     opacity: 0.45,

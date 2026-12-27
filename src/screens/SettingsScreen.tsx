@@ -16,7 +16,7 @@ import { GlassButton } from '../components/GlassButton';
 import { GlassToggle } from '../components/GlassToggle';
 import { PairServerModal } from '../components/PairServerModal';
 import { useAppState } from '../context/AppStateContext';
-import { formatBytes } from '../services/storageService';
+import { formatBytes, requestGalleryWritePermission } from '../services/storageService';
 import {
   brandColors,
   getTheme,
@@ -64,6 +64,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
     refreshAll,
     toggleTheme,
     updateAppSettings,
+    saveServerUrl,
     testServerConnection,
     pairWithServer,
     rotateToken,
@@ -95,6 +96,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
     ok: boolean;
     message: string;
   } | null>(null);
+  const [galleryError, setGalleryError] = useState<string | null>(null);
   const [pairModalOpen, setPairModalOpen] = useState(false);
 
   useFocusEffect(
@@ -108,14 +110,26 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
   };
 
   const handleSaveServerUrl = async () => {
-    const trimmed = draftServerUrl.trim().replace(/\/+$/, '');
-    await updateAppSettings({
-      serverUrl: trimmed,
-      lastConnectionStatus: 'Not Connected',
-      lastConnectionError: trimmed ? null : 'Server URL not configured',
-    });
+    await saveServerUrl(draftServerUrl);
     setEditingServerUrl(false);
     setConnectionFeedback(null);
+  };
+
+  const handleToggleGallery = async (nextValue: boolean) => {
+    setGalleryError(null);
+    if (!nextValue) {
+      await updateAppSettings({ saveToGallery: false });
+      return;
+    }
+
+    const perm = await requestGalleryWritePermission();
+    if (!perm.granted) {
+      await updateAppSettings({ saveToGallery: false });
+      setGalleryError(perm.error || 'Media library permission denied');
+      return;
+    }
+
+    await updateAppSettings({ saveToGallery: true });
   };
 
   const handleSaveDeviceName = async () => {
@@ -233,6 +247,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
             styles.scrollContent,
             { paddingBottom: insets.bottom + spacing.gutterXl * 2 },
           ]}
+          keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
           {/* 1. Server Connection */}
@@ -557,13 +572,18 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
                     value={settings.saveToGallery}
                     accessibilityLabel="Also save in Gallery"
                     onValueChange={(val) => {
-                      void updateAppSettings({ saveToGallery: val });
+                      void handleToggleGallery(val);
                     }}
                   />
                 </View>
                 <Text style={[typography.bodySm, { color: theme.onSurfaceVariant }]}>
                   Keep off to store photos privately in Click only without adding them to your Android gallery.
                 </Text>
+                {galleryError && (
+                  <Text style={[typography.bodySm, { color: theme.error, marginTop: 4 }]}>
+                    {galleryError}
+                  </Text>
+                )}
               </View>
             </View>
           )}
@@ -622,7 +642,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
           {!collapsed.about && (
             <View style={styles.sectionBody}>
               {renderRow('Application', 'Click')}
-              {renderRow('App Version', 'v1.0.0', { mono: true })}
+              {renderRow('App Version', 'v1.0.1', { mono: true })}
               {renderRow('Server API Version', 'v1', { mono: true })}
             </View>
           )}

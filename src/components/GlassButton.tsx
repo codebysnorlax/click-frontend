@@ -91,13 +91,15 @@ export const GlassButton: React.FC<GlassButtonProps> = ({
         style,
       ]}
     >
-      <BlurView
-        blurTarget={blurTarget}
-        blurMethod="dimezisBlurView"
-        tint={theme.glassTint}
-        intensity={blurTokens.controlIntensity}
-        style={StyleSheet.absoluteFill}
-      />
+      {blurTarget ? (
+        <BlurView
+          blurTarget={blurTarget}
+          blurMethod="dimezisBlurView"
+          tint={theme.glassTint}
+          intensity={blurTokens.controlIntensity}
+          style={StyleSheet.absoluteFill}
+        />
+      ) : null}
 
       {clampedProgress !== null && (
         <View

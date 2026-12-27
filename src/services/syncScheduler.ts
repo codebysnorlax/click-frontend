@@ -138,19 +138,33 @@ async function uploadSinglePhoto(
   let statusError = putRes.data.error;
 
   if (finalStatus !== 'SERVER_VERIFIED') {
-    const verifyRes = await getUploadStatus(serverUrl, uploadId);
-    if (!verifyRes.ok) {
-      await updatePhotoStatus(photo.id, 'FAILED', {
-        serverUploadId: uploadId,
-        errorMessage: verifyRes.error,
-        incrementRetry: true,
-      });
-      return {
-        stopBatch: verifyRes.code === 'NETWORK' || verifyRes.code === 'TIMEOUT',
-      };
+    const MAX_VERIFY_POLLS = 3;
+    const VERIFY_POLL_DELAY_MS = 1000;
+
+    for (let attempt = 0; attempt < MAX_VERIFY_POLLS; attempt += 1) {
+      if (attempt > 0) {
+        await new Promise<void>((resolve) => setTimeout(resolve, VERIFY_POLL_DELAY_MS));
+      }
+
+      const verifyRes = await getUploadStatus(serverUrl, uploadId);
+      if (!verifyRes.ok) {
+        await updatePhotoStatus(photo.id, 'FAILED', {
+          serverUploadId: uploadId,
+          errorMessage: verifyRes.error,
+          incrementRetry: true,
+        });
+        return {
+          stopBatch: verifyRes.code === 'NETWORK' || verifyRes.code === 'TIMEOUT',
+        };
+      }
+
+      finalStatus = verifyRes.data.status;
+      statusError = verifyRes.data.error;
+
+      if (finalStatus === 'SERVER_VERIFIED' || finalStatus === 'FAILED' || finalStatus === 'REJECTED') {
+        break;
+      }
     }
-    finalStatus = verifyRes.data.status;
-    statusError = verifyRes.data.error;
   }
 
   // Strictly gate local file deletion on explicit SERVER_VERIFIED durable confirmation
@@ -159,12 +173,12 @@ async function uploadSinglePhoto(
       serverUploadId: uploadId,
       errorMessage: null,
     });
+    deleteTempFile(photo.localUri);
     await updatePhotoStatus(photo.id, 'COMPLETED', {
       serverUploadId: uploadId,
       errorMessage: null,
     });
     await incrementUploadedCount(1);
-    deleteTempFile(photo.localUri);
     await updatePhotoStatus(photo.id, 'LOCAL_CLEANUP', {
       serverUploadId: uploadId,
       errorMessage: null,

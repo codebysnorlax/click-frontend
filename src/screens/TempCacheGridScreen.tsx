@@ -1,11 +1,11 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
-  Dimensions,
   FlatList,
   Image,
   Pressable,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -29,49 +29,49 @@ import type { PhotoLifecycleState, QueuedPhotoRecord, RootStackParamList } from 
 
 type Props = NativeStackScreenProps<RootStackParamList, 'TempCacheGrid'>;
 
-const SCREEN_WIDTH = Dimensions.get('window').width;
 const GRID_GAP = 8;
-const TILE_WIDTH = Math.floor((SCREEN_WIDTH - spacing.pageMargin * 2 - GRID_GAP * 2) / 3);
 
-function getBadgeStyle(status: PhotoLifecycleState): {
-  label: string;
-  dotColor: string;
+function getStatusIcon(status: PhotoLifecycleState): {
   icon: keyof typeof Ionicons.glyphMap;
+  color: string;
 } {
   switch (status) {
     case 'UPLOADING':
       return {
-        label: 'UPLOADING',
-        dotColor: brandColors.infoBlue,
         icon: 'cloud-upload-outline',
+        color: brandColors.infoBlue,
       };
     case 'FAILED':
       return {
-        label: 'FAILED',
-        dotColor: brandColors.cancelMuted,
         icon: 'cloud-offline-outline',
+        color: '#E5A1A1',
       };
     case 'SERVER_VERIFIED':
+    case 'COMPLETED':
       return {
-        label: 'SERVER_VERIFIED',
-        dotColor: brandColors.syncSage,
         icon: 'cloud-done-outline',
+        color: brandColors.syncSage,
       };
     case 'QUEUED':
     default:
       return {
-        label: 'QUEUED',
-        dotColor: brandColors.infoBlue,
-        icon: 'cloud-outline',
+        icon: 'cloud-offline-outline',
+        color: 'rgba(255, 255, 255, 0.78)',
       };
   }
 }
 
 export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
   const insets = useSafeAreaInsets();
+  const { width: windowWidth } = useWindowDimensions();
   const blurTargetRef = useRef<React.ComponentRef<typeof View> | null>(null);
   const { settings, cachedPhotos, refreshAll, clearVerifiedCache } = useAppState();
   const theme = getTheme(settings.theme);
+
+  const tileWidth = useMemo(
+    () => Math.floor((windowWidth - spacing.pageMargin * 2 - GRID_GAP * 2) / 3),
+    [windowWidth]
+  );
 
   const [isClearing, setIsClearing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -126,36 +126,27 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
   };
 
   const renderTile = ({ item }: { item: QueuedPhotoRecord }) => {
-    const badge = getBadgeStyle(item.status);
-    const actualSize = getFileSize(item.localUri) || item.sizeBytes;
+    const statusIcon = getStatusIcon(item.status);
 
     return (
       <View
         style={[
           styles.tile,
           {
-            width: TILE_WIDTH,
+            width: tileWidth,
             borderColor: theme.specularBorder,
             backgroundColor: theme.surfaceContainer,
           },
         ]}
       >
         <Image source={{ uri: item.localUri }} style={StyleSheet.absoluteFill} resizeMode="cover" />
-
-        <View style={styles.tileScrimTop}>
-          <View style={styles.badgePill}>
-            <View style={[styles.badgeDot, { backgroundColor: badge.dotColor }]} />
-            <Text style={styles.badgeText} numberOfLines={1}>
-              {badge.label}
-            </Text>
-          </View>
-        </View>
-
-        <View style={styles.tileScrimBottom}>
-          <Text style={[styles.sizeText, tabularNumsStyle]} numberOfLines={1}>
-            {formatBytes(actualSize)}
-          </Text>
-          <Ionicons name={badge.icon} size={15} color="#FFFFFF" />
+        <View pointerEvents="none" style={styles.statusIconWrap}>
+          <Ionicons
+            name={statusIcon.icon}
+            size={16}
+            color={statusIcon.color}
+            style={styles.statusIconShadow}
+          />
         </View>
       </View>
     );
@@ -234,7 +225,6 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
           <View style={styles.emptyContainer}>
             <GlassCard
               themeMode={settings.theme}
-              blurTarget={blurTargetRef}
               style={styles.emptyCard}
               contentStyle={styles.emptyCardContent}
             >
@@ -359,48 +349,21 @@ const styles = StyleSheet.create({
     gap: GRID_GAP,
   },
   tile: {
-    aspectRatio: 0.78,
-    borderRadius: radii.default,
+    aspectRatio: 0.75,
+    borderRadius: radii.sm,
     overflow: 'hidden',
-    borderWidth: 1,
-    justifyContent: 'space-between',
+    borderWidth: 0.75,
+    position: 'relative',
   },
-  tileScrimTop: {
-    padding: 6,
-    alignItems: 'flex-start',
+  statusIconWrap: {
+    position: 'absolute',
+    right: 6,
+    bottom: 6,
   },
-  badgePill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 6,
-    paddingVertical: 3,
-    borderRadius: radii.full,
-    backgroundColor: 'rgba(10, 13, 18, 0.72)',
-  },
-  badgeDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-  },
-  badgeText: {
-    fontSize: 9,
-    fontWeight: '600',
-    color: '#EDF1F5',
-    letterSpacing: 0.2,
-  },
-  tileScrimBottom: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 8,
-    paddingVertical: 6,
-    backgroundColor: 'rgba(10, 13, 18, 0.54)',
-  },
-  sizeText: {
-    fontSize: 10,
-    fontWeight: '600',
-    color: '#FFFFFF',
+  statusIconShadow: {
+    textShadowColor: 'rgba(0, 0, 0, 0.9)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 3,
   },
   emptyContainer: {
     flex: 1,
@@ -435,6 +398,8 @@ const styles = StyleSheet.create({
   },
   noticeCard: {
     width: '100%',
+    maxWidth: 320,
+    alignSelf: 'center',
   },
   noticeContent: {
     paddingHorizontal: spacing.gutterMd,
@@ -442,6 +407,8 @@ const styles = StyleSheet.create({
   },
   clearButton: {
     width: '100%',
+    maxWidth: 320,
+    alignSelf: 'center',
     height: 50,
   },
 });

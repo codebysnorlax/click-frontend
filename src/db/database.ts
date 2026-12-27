@@ -317,7 +317,7 @@ export async function getPendingUploadPhotos(): Promise<QueuedPhotoRecord[]> {
 export async function getCachedPhotos(): Promise<QueuedPhotoRecord[]> {
   const db = await ensureDatabase();
   const rows = await db.getAllAsync<PhotoQueueRow>(
-    "SELECT * FROM photo_queue WHERE status IN ('QUEUED', 'UPLOADING', 'FAILED', 'SERVER_VERIFIED') ORDER BY created_at DESC"
+    "SELECT * FROM photo_queue WHERE status IN ('QUEUED', 'UPLOADING', 'FAILED', 'SERVER_VERIFIED', 'COMPLETED') ORDER BY created_at DESC"
   );
   return rows.map(mapPhotoRow);
 }

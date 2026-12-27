@@ -46,13 +46,15 @@ export const GlassCard: React.FC<GlassCardProps> = ({
         style,
       ]}
     >
-      <BlurView
-        blurTarget={blurTarget}
-        blurMethod="dimezisBlurView"
-        tint={theme.glassTint}
-        intensity={resolvedIntensity}
-        style={StyleSheet.absoluteFill}
-      />
+      {blurTarget ? (
+        <BlurView
+          blurTarget={blurTarget}
+          blurMethod="dimezisBlurView"
+          tint={theme.glassTint}
+          intensity={resolvedIntensity}
+          style={StyleSheet.absoluteFill}
+        />
+      ) : null}
       <View
         pointerEvents="none"
         style={[

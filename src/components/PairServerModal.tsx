@@ -4,6 +4,7 @@ import {
   KeyboardAvoidingView,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -104,18 +105,24 @@ export const PairServerModal: React.FC<PairServerModalProps> = ({
       />
 
       <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={styles.centeredContainer}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        style={styles.keyboardAvoid}
         pointerEvents="box-none"
       >
-        <GlassCard
-          themeMode={themeMode}
-          blurTarget={blurTarget}
-          variant="modal"
-          borderRadius={radii.xl}
-          style={styles.modalCard}
-          contentStyle={styles.modalContent}
+        <ScrollView
+          contentContainerStyle={styles.scrollContainer}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+          bounces={false}
         >
+          <GlassCard
+            themeMode={themeMode}
+            blurTarget={blurTarget}
+            variant="modal"
+            borderRadius={radii.md}
+            style={styles.modalCard}
+            contentStyle={styles.modalContent}
+          >
           {/* Header */}
           <View style={styles.headerRow}>
             <View style={styles.titleBlock}>
@@ -260,7 +267,8 @@ export const PairServerModal: React.FC<PairServerModalProps> = ({
               style={styles.actionButton}
             />
           </View>
-        </GlassCard>
+          </GlassCard>
+        </ScrollView>
       </KeyboardAvoidingView>
     </View>
   );
@@ -271,10 +279,14 @@ const styles = StyleSheet.create({
     zIndex: 50,
     justifyContent: 'center',
   },
-  centeredContainer: {
+  keyboardAvoid: {
     flex: 1,
+  },
+  scrollContainer: {
+    flexGrow: 1,
     justifyContent: 'center',
     paddingHorizontal: spacing.gutterLg,
+    paddingVertical: spacing.gutterXl,
   },
   modalCard: {
     width: '100%',

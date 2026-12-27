@@ -35,9 +35,9 @@ export async function moveCaptureToTemp(sourceUri: string): Promise<TempCaptureR
   const destFile = new File(tempDir, fileName);
 
   try {
-    await sourceFile.move(destFile, { overwrite: true });
+    await sourceFile.move(destFile);
   } catch {
-    await sourceFile.copy(destFile, { overwrite: true });
+    await sourceFile.copy(destFile);
     if (sourceFile.exists) {
       try {
         sourceFile.delete();
@@ -126,6 +126,33 @@ export function getStorageStats(): StorageStats {
   };
 }
 
+export async function requestGalleryWritePermission(): Promise<{
+  granted: boolean;
+  error?: string;
+}> {
+  try {
+    let permission = await MediaLibrary.getPermissionsAsync(true);
+    if (!permission.granted) {
+      permission = await MediaLibrary.requestPermissionsAsync(true);
+    }
+    if (!permission.granted) {
+      return {
+        granted: false,
+        error: 'Media library permission denied — unable to save to gallery',
+      };
+    }
+    return { granted: true };
+  } catch (err) {
+    return {
+      granted: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Unable to request media library permission',
+    };
+  }
+}
+
 export async function saveToDeviceGalleryIfEnabled(
   localUri: string,
   saveToGallery: boolean
@@ -135,15 +162,20 @@ export async function saveToDeviceGalleryIfEnabled(
   }
 
   try {
-    let permission = await MediaLibrary.getPermissionsAsync(true, ['photo']);
-    if (!permission.granted) {
-      permission = await MediaLibrary.requestPermissionsAsync(true, ['photo']);
-    }
-    if (!permission.granted) {
-      return { saved: false, error: 'Media library permission denied' };
+    const file = new File(localUri);
+    if (!file.exists) {
+      return { saved: false, error: 'Captured photo file missing on disk' };
     }
 
-    await MediaLibrary.Asset.create(localUri);
+    const perm = await requestGalleryWritePermission();
+    if (!perm.granted) {
+      return { saved: false, error: perm.error };
+    }
+
+    const normalizedUri = file.uri.startsWith('file://')
+      ? file.uri
+      : `file://${file.uri}`;
+    await MediaLibrary.Asset.create(normalizedUri);
     return { saved: true };
   } catch (err) {
     return {

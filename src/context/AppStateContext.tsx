@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { AppState } from 'react-native';
 import * as Device from 'expo-device';
+import * as Network from 'expo-network';
 import {
   deletePhotoRecord,
   getCachedPhotos,
@@ -12,6 +13,7 @@ import {
   updateSettings,
 } from '../db/database';
 import {
+  clearDeviceToken,
   getDeviceMe,
   normalizeServerUrl,
   pairDevice,
@@ -89,6 +91,7 @@ interface AppStateContextValue {
   refreshAll: () => Promise<void>;
   toggleTheme: () => Promise<void>;
   updateAppSettings: (partial: Partial<AppSettings>) => Promise<void>;
+  saveServerUrl: (rawServerUrl: string) => Promise<void>;
   testServerConnection: () => Promise<{ ok: boolean; message: string }>;
   pairWithServer: (
     serverUrl: string,
@@ -96,7 +99,7 @@ interface AppStateContextValue {
     deviceName: string
   ) => Promise<{ ok: boolean; error?: string }>;
   rotateToken: () => Promise<{ ok: boolean; message: string }>;
-  acceptCapturedPhoto: (capture: AcceptedTempCapture) => Promise<void>;
+  acceptCapturedPhoto: (capture: AcceptedTempCapture) => Promise<{ galleryError?: string }>;
   clearVerifiedCache: () => Promise<{ clearedCount: number; protectedCount: number }>;
 }
 
@@ -134,6 +137,8 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         await initDatabase();
         if (!active) return;
         await refreshAll();
+        if (!active) return;
+        void syncScheduler.enqueueSync();
       } finally {
         if (active) {
           setIsHydrated(true);
@@ -147,7 +152,13 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
     const appStateSub = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'active') {
-        void refreshAll();
+        void refreshAll().then(() => syncScheduler.enqueueSync());
+      }
+    });
+
+    const networkSub = Network.addNetworkStateListener((netState) => {
+      if (netState.isConnected) {
+        void refreshAll().then(() => syncScheduler.enqueueSync());
       }
     });
 
@@ -155,6 +166,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       active = false;
       unsubscribeSync();
       appStateSub.remove();
+      networkSub.remove();
     };
   }, [refreshAll]);
 
@@ -172,6 +184,38 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setSyncStats(nextSyncStats);
     },
     []
+  );
+
+  const saveServerUrl = useCallback(
+    async (rawServerUrl: string) => {
+      const trimmed = rawServerUrl.trim().replace(/\/+$/, '');
+      const current = await getSettings();
+      const previousNormalized = normalizeServerUrl(current.serverUrl);
+      const nextNormalized = normalizeServerUrl(trimmed);
+      const hostChanged = !trimmed || previousNormalized !== nextNormalized;
+
+      if (hostChanged) {
+        await clearDeviceToken();
+        await updateSettings({
+          serverUrl: trimmed,
+          serverId: '',
+          deviceId: '',
+          isPaired: false,
+          isRegistered: false,
+          lastConnectionStatus: 'Not Connected',
+          lastConnectionError: trimmed ? null : 'Server URL not configured',
+        });
+      } else {
+        await updateSettings({
+          serverUrl: trimmed,
+          lastConnectionStatus: 'Not Connected',
+          lastConnectionError: null,
+        });
+      }
+
+      await refreshAll();
+    },
+    [refreshAll]
   );
 
   const testServerConnection = useCallback(async (): Promise<{ ok: boolean; message: string }> => {
@@ -286,7 +330,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, [refreshAll]);
 
   const acceptCapturedPhoto = useCallback(
-    async (capture: AcceptedTempCapture) => {
+    async (capture: AcceptedTempCapture): Promise<{ galleryError?: string }> => {
       const [sha256, currentSettings] = await Promise.all([
         computeSha256(capture.localUri),
         getSettings(),
@@ -308,12 +352,17 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         updatedAt: now,
       });
 
+      let galleryError: string | undefined;
       if (currentSettings.saveToGallery) {
-        await saveToDeviceGalleryIfEnabled(capture.localUri, true);
+        const galleryRes = await saveToDeviceGalleryIfEnabled(capture.localUri, true);
+        if (!galleryRes.saved && galleryRes.error) {
+          galleryError = galleryRes.error;
+        }
       }
 
       await refreshAll();
       void syncScheduler.enqueueSync();
+      return { galleryError };
     },
     [refreshAll]
   );
@@ -369,15 +418,33 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         };
       }
       if (!isConnected) {
+        if (syncStats.failedCount > 0) {
+          return {
+            statusDotState: 'blue',
+            statusSummaryText: `Server unreachable — ${syncStats.failedCount} failed / retrying · ${syncStats.waitingCount} queued`,
+          };
+        }
         return {
           statusDotState: 'blue',
           statusSummaryText: `Server unreachable — ${countLabel}`,
         };
       }
       if (syncStats.uploadingCount > 0) {
+        const failedSuffix =
+          syncStats.failedCount > 0 ? ` · ${syncStats.failedCount} failed` : '';
         return {
           statusDotState: 'blue',
-          statusSummaryText: `Uploading ${syncStats.uploadingCount} · ${syncStats.waitingCount} waiting`,
+          statusSummaryText: `Uploading ${syncStats.uploadingCount} · ${syncStats.waitingCount} waiting${failedSuffix}`,
+        };
+      }
+      if (syncStats.failedCount > 0) {
+        const waitingSuffix =
+          syncStats.waitingCount > 0 ? ` · ${syncStats.waitingCount} queued` : '';
+        return {
+          statusDotState: 'blue',
+          statusSummaryText: `${syncStats.failedCount} ${
+            syncStats.failedCount === 1 ? 'upload' : 'uploads'
+          } failed — retrying${waitingSuffix}`,
         };
       }
       return {
@@ -429,6 +496,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       refreshAll,
       toggleTheme,
       updateAppSettings,
+      saveServerUrl,
       testServerConnection,
       pairWithServer,
       rotateToken,
@@ -449,6 +517,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       refreshAll,
       toggleTheme,
       updateAppSettings,
+      saveServerUrl,
       testServerConnection,
       pairWithServer,
       rotateToken,
