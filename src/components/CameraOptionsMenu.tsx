@@ -18,6 +18,7 @@ interface CameraOptionsMenuProps {
   onChangeTimerSeconds: (next: CameraTimerOption) => void;
   onChangeFlashMode: (next: CameraFlashOption) => void;
   onOpenSettings: () => void;
+  onInteract?: () => void;
 }
 
 const ASPECT_OPTIONS: CameraAspectOption[] = ['Full', '9:16', '3:4', '1:1'];
@@ -43,11 +44,13 @@ export const CameraOptionsMenu: React.FC<CameraOptionsMenuProps> = ({
   onChangeTimerSeconds,
   onChangeFlashMode,
   onOpenSettings,
+  onInteract,
 }) => {
   const [expanded, setExpanded] = useState(false);
   const [activeSubMenu, setActiveSubMenu] = useState<SubMenuKind>(null);
 
   const toggleMain = () => {
+    onInteract?.();
     setExpanded((prev) => {
       if (prev) setActiveSubMenu(null);
       return !prev;
@@ -55,6 +58,7 @@ export const CameraOptionsMenu: React.FC<CameraOptionsMenuProps> = ({
   };
 
   const toggleSubMenu = (kind: Exclude<SubMenuKind, null>) => {
+    onInteract?.();
     setActiveSubMenu((prev) => (prev === kind ? null : kind));
   };
 
@@ -110,7 +114,10 @@ export const CameraOptionsMenu: React.FC<CameraOptionsMenuProps> = ({
                     <Pressable
                       key={opt}
                       accessibilityRole="button"
-                      onPress={() => onChangeAspectRatio(opt)}
+                      onPress={() => {
+                        onInteract?.();
+                        onChangeAspectRatio(opt);
+                      }}
                       style={styles.choiceItem}
                     >
                       <Text
@@ -160,7 +167,10 @@ export const CameraOptionsMenu: React.FC<CameraOptionsMenuProps> = ({
                     <Pressable
                       key={opt.label}
                       accessibilityRole="button"
-                      onPress={() => onChangeTimerSeconds(opt.value)}
+                      onPress={() => {
+                        onInteract?.();
+                        onChangeTimerSeconds(opt.value);
+                      }}
                       style={styles.choiceItem}
                     >
                       <Text
@@ -210,7 +220,10 @@ export const CameraOptionsMenu: React.FC<CameraOptionsMenuProps> = ({
                     <Pressable
                       key={opt.label}
                       accessibilityRole="button"
-                      onPress={() => onChangeFlashMode(opt.value)}
+                      onPress={() => {
+                        onInteract?.();
+                        onChangeFlashMode(opt.value);
+                      }}
                       style={styles.choiceItem}
                     >
                       <Text

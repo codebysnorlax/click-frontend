@@ -4,6 +4,7 @@ import {
   AppState,
   Easing,
   LayoutChangeEvent,
+  PanResponder,
   Pressable,
   StyleSheet,
   Text,
@@ -27,6 +28,7 @@ import { GlassButton } from '../components/GlassButton';
 import { GlassCard } from '../components/GlassCard';
 import { StatusDot } from '../components/StatusDot';
 import { useAppState } from '../context/AppStateContext';
+import { normalizeServerUrl } from '../services/apiClient';
 import { deleteTempFile, moveCaptureToTemp } from '../services/storageService';
 import { brandColors, getTheme, radii, spacing, typography } from '../theme/tokens';
 import type {
@@ -53,11 +55,75 @@ function mapAspectToCameraRatio(option: CameraAspectOption): CameraRatio {
   }
 }
 
+function computeContainSize(
+  containerWidth: number,
+  containerHeight: number,
+  contentAspect: number
+): { width: number; height: number } {
+  if (containerWidth <= 0 || containerHeight <= 0) {
+    return { width: 0, height: 0 };
+  }
+  const containerAspect = containerWidth / containerHeight;
+  if (containerAspect > contentAspect) {
+    const height = Math.round(containerHeight);
+    return {
+      width: Math.round(height * contentAspect),
+      height,
+    };
+  }
+  const width = Math.round(containerWidth);
+  return {
+    width,
+    height: Math.round(width / contentAspect),
+  };
+}
+
+function computeCoverSize(
+  containerWidth: number,
+  containerHeight: number,
+  contentAspect: number
+): { width: number; height: number } {
+  if (containerWidth <= 0 || containerHeight <= 0) {
+    return { width: 0, height: 0 };
+  }
+  const containerAspect = containerWidth / containerHeight;
+  if (containerAspect > contentAspect) {
+    const width = Math.round(containerWidth);
+    return {
+      width,
+      height: Math.round(width / contentAspect),
+    };
+  }
+  const height = Math.round(containerHeight);
+  return {
+    width: Math.round(height * contentAspect),
+    height,
+  };
+}
+
+function getTouchDistance(
+  touches: ReadonlyArray<{ pageX: number; pageY: number }>
+): number {
+  if (touches.length < 2) return 0;
+  const dx = touches[0].pageX - touches[1].pageX;
+  const dy = touches[0].pageY - touches[1].pageY;
+  return Math.hypot(dx, dy);
+}
+
 export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   const insets = useSafeAreaInsets();
   const isFocused = useIsFocused();
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
-  const { statusDotState, statusSummaryText, acceptCapturedPhoto } = useAppState();
+  const {
+    settings,
+    statusDotState,
+    statusSummaryText,
+    acceptCapturedPhoto,
+  } = useAppState();
+  const isServerConnected =
+    settings.isPaired &&
+    Boolean(normalizeServerUrl(settings.serverUrl)) &&
+    settings.lastConnectionStatus === 'Connected';
   const [permission, requestPermission] = useCameraPermissions();
 
   const cameraRef = useRef<CameraView | null>(null);
@@ -76,14 +142,116 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   const [timerSeconds, setTimerSeconds] = useState<CameraTimerOption>(0);
   const [flashMode, setFlashMode] = useState<CameraFlashOption>('off');
   const [isAppActive, setIsAppActive] = useState(AppState.currentState === 'active');
+  const [rootSize, setRootSize] = useState<{ width: number; height: number } | null>(null);
+  const [mountedCameraKey, setMountedCameraKey] = useState<string | null>(null);
   const [cameraReady, setCameraReady] = useState(false);
   const [isCapturing, setIsCapturing] = useState(false);
   const [countdownRemaining, setCountdownRemaining] = useState<number | null>(null);
   const [showStatusTooltip, setShowStatusTooltip] = useState(false);
   const [pendingCapture, setPendingCapture] = useState<PendingCapture | null>(null);
   const [captureError, setCaptureError] = useState<string | null>(null);
+  const [zoom, setZoom] = useState(0);
 
-  const shouldMountCamera = isFocused && isAppActive;
+  const zoomRef = useRef(0);
+  zoomRef.current = zoom;
+  const lastAppliedZoomRef = useRef(0);
+  const pinchStartDistRef = useRef<number | null>(null);
+  const pinchStartZoomRef = useRef(0);
+
+  const resetZoom = useCallback(() => {
+    pinchStartDistRef.current = null;
+    lastAppliedZoomRef.current = 0;
+    zoomRef.current = 0;
+    setZoom(0);
+  }, []);
+
+  const pinchPanResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponderCapture: (evt) =>
+          evt.nativeEvent.touches.length >= 2,
+        onMoveShouldSetPanResponderCapture: (evt) =>
+          evt.nativeEvent.touches.length >= 2,
+        onPanResponderTerminationRequest: () => false,
+        onPanResponderGrant: (evt) => {
+          const dist = getTouchDistance(evt.nativeEvent.touches);
+          if (dist > 0) {
+            setShowStatusTooltip(false);
+            pinchStartDistRef.current = dist;
+            pinchStartZoomRef.current = zoomRef.current;
+          }
+        },
+        onPanResponderMove: (evt) => {
+          const touches = evt.nativeEvent.touches;
+          if (touches.length < 2) {
+            pinchStartDistRef.current = null;
+            return;
+          }
+          const dist = getTouchDistance(touches);
+          if (dist <= 0) return;
+
+          if (pinchStartDistRef.current === null || pinchStartDistRef.current <= 0) {
+            pinchStartDistRef.current = dist;
+            pinchStartZoomRef.current = zoomRef.current;
+            return;
+          }
+
+          const ratio = dist / pinchStartDistRef.current;
+          const nextZoom = Math.min(
+            1,
+            Math.max(0, pinchStartZoomRef.current + Math.log2(ratio) * 0.35)
+          );
+          if (
+            Math.abs(nextZoom - lastAppliedZoomRef.current) >= 0.004 ||
+            nextZoom === 0 ||
+            nextZoom === 1
+          ) {
+            lastAppliedZoomRef.current = nextZoom;
+            zoomRef.current = nextZoom;
+            setZoom(nextZoom);
+          }
+        },
+        onPanResponderRelease: () => {
+          pinchStartDistRef.current = null;
+        },
+        onPanResponderTerminate: () => {
+          pinchStartDistRef.current = null;
+        },
+      }),
+    []
+  );
+
+  const stageWidth = rootSize?.width ?? Math.round(screenWidth);
+  const stageHeight = rootSize?.height ?? Math.round(screenHeight);
+
+  const viewfinderDimensions = useMemo(() => {
+    switch (aspectRatio) {
+      case 'Full':
+        return { width: stageWidth, height: stageHeight };
+      case '9:16':
+        return computeContainSize(stageWidth, stageHeight, 9 / 16);
+      case '1:1':
+        return computeContainSize(stageWidth, stageHeight, 1);
+      case '3:4':
+      default:
+        return computeContainSize(stageWidth, stageHeight, 3 / 4);
+    }
+  }, [aspectRatio, stageHeight, stageWidth]);
+
+  const cameraSize = useMemo(() => {
+    if (aspectRatio === 'Full') {
+      return computeCoverSize(stageWidth, stageHeight, 9 / 16);
+    }
+    return viewfinderDimensions;
+  }, [aspectRatio, stageHeight, stageWidth, viewfinderDimensions]);
+
+  const desiredCameraKey =
+    isFocused && isAppActive && rootSize !== null
+      ? `${aspectRatio}-${cameraSize.width}x${cameraSize.height}`
+      : null;
+
+  const shouldMountCamera =
+    desiredCameraKey !== null && mountedCameraKey === desiredCameraKey;
 
   const cancelActiveCountdown = useCallback(() => {
     if (timerHandleRef.current) {
@@ -94,6 +262,17 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
     setCountdownRemaining(null);
     setIsCapturing(false);
   }, []);
+
+  const handleChangeAspectRatio = useCallback(
+    (nextRatio: CameraAspectOption) => {
+      if (nextRatio === aspectRatio) return;
+      cancelActiveCountdown();
+      resetZoom();
+      setCameraReady(false);
+      setAspectRatio(nextRatio);
+    },
+    [aspectRatio, cancelActiveCountdown, resetZoom]
+  );
 
   const triggerShutterEffects = useCallback(() => {
     shutterRingFillAnim.stopAnimation();
@@ -150,12 +329,34 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
     };
   }, []);
 
+  // ExpoCameraView on Android only measures its inner SurfaceView inside onChildViewAdded.
+  // Unmounting for one frame on ratio/size changes ensures cleanupCamera() unbinds before
+  // mounting a fresh PreviewView sized to the exact new aspect ratio.
   useEffect(() => {
-    if (!shouldMountCamera) {
+    if (desiredCameraKey === null) {
+      setMountedCameraKey(null);
       setCameraReady(false);
       cancelActiveCountdown();
+      return;
     }
-  }, [cancelActiveCountdown, shouldMountCamera]);
+
+    if (mountedCameraKey === desiredCameraKey) {
+      return;
+    }
+
+    if (mountedCameraKey !== null) {
+      setCameraReady(false);
+      setMountedCameraKey(null);
+      return;
+    }
+
+    const frameId = requestAnimationFrame(() => {
+      setMountedCameraKey(desiredCameraKey);
+    });
+    return () => {
+      cancelAnimationFrame(frameId);
+    };
+  }, [cancelActiveCountdown, desiredCameraKey, mountedCameraKey]);
 
   useFocusEffect(
     useCallback(() => {
@@ -165,30 +366,16 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
     }, [cancelActiveCountdown])
   );
 
-  const viewfinderDimensions = useMemo(() => {
-    switch (aspectRatio) {
-      case 'Full':
-        return { width: screenWidth, height: screenHeight };
-      case '9:16':
-        return {
-          width: screenWidth,
-          height: Math.min(screenHeight, screenWidth * (16 / 9)),
-        };
-      case '1:1':
-        return { width: screenWidth, height: screenWidth };
-      case '3:4':
-      default:
-        return {
-          width: screenWidth,
-          height: Math.min(screenHeight, screenWidth * (4 / 3)),
-        };
-    }
-  }, [aspectRatio, screenHeight, screenWidth]);
-
   const handleRootLayout = useCallback((event: LayoutChangeEvent) => {
-    const { width, height } = event.nativeEvent.layout;
+    const width = Math.round(event.nativeEvent.layout.width);
+    const height = Math.round(event.nativeEvent.layout.height);
     if (width > 0 && height > 0) {
       rootSizeRef.current = { width, height };
+      setRootSize((prev) =>
+        prev && prev.width === width && prev.height === height
+          ? prev
+          : { width, height }
+      );
     }
   }, []);
 
@@ -341,8 +528,10 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   );
 
   const toggleFacing = useCallback(() => {
+    setShowStatusTooltip(false);
+    resetZoom();
     setFacing((prev) => (prev === 'back' ? 'front' : 'back'));
-  }, []);
+  }, [resetZoom]);
 
   const shutterDisabled =
     (isCapturing && countdownRemaining === null) ||
@@ -402,20 +591,22 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
       {isFocused ? <StatusBar style="light" /> : null}
 
       {/* Vertically centered viewfinder container on #0A0D12 obsidian canvas */}
-      <View style={styles.viewfinderStage}>
+      <View style={styles.viewfinderStage} {...pinchPanResponder.panHandlers}>
         <View
           ref={viewfinderRef}
           collapsable={false}
           style={[styles.viewfinderFrame, viewfinderDimensions]}
         >
-          {shouldMountCamera ? (
+          {shouldMountCamera && mountedCameraKey ? (
             <CameraView
+              key={mountedCameraKey}
               ref={cameraRef}
-              style={StyleSheet.absoluteFill}
+              style={{ width: cameraSize.width, height: cameraSize.height }}
               facing={facing}
               mirror={facing === 'front'}
               animateShutter={false}
               flash={flashMode}
+              zoom={zoom}
               ratio={mapAspectToCameraRatio(aspectRatio)}
               mode="picture"
               onCameraReady={() => setCameraReady(true)}
@@ -449,9 +640,10 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
           aspectRatio={aspectRatio}
           timerSeconds={timerSeconds}
           flashMode={flashMode}
-          onChangeAspectRatio={setAspectRatio}
+          onChangeAspectRatio={handleChangeAspectRatio}
           onChangeTimerSeconds={setTimerSeconds}
           onChangeFlashMode={setFlashMode}
+          onInteract={() => setShowStatusTooltip(false)}
           onOpenSettings={() => {
             setShowStatusTooltip(false);
             navigation.navigate('Settings');
@@ -463,21 +655,29 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
             state={statusDotState}
             onPress={() => setShowStatusTooltip((prev) => !prev)}
           />
-          {showStatusTooltip && (
-            <GlassCard
-              themeMode="dark"
-              variant="modal"
-              borderRadius={radii.md}
-              style={styles.tooltipCard}
-              contentStyle={styles.tooltipContent}
-            >
-              <Text style={[typography.bodySm, { color: darkTheme.onSurface }]}>
-                {statusSummaryText}
-              </Text>
-            </GlassCard>
-          )}
         </View>
       </View>
+
+      {/* Positioned outside topBar flex row so expanding options never pushes StatusDot off-screen */}
+      {showStatusTooltip && (
+        <GlassCard
+          themeMode="dark"
+          variant="modal"
+          borderRadius={radii.md}
+          style={[
+            styles.tooltipCard,
+            {
+              top: insets.top + spacing.gutterMd + 36,
+              right: spacing.pageMargin,
+            },
+          ]}
+          contentStyle={styles.tooltipContent}
+        >
+          <Text style={[typography.bodySm, { color: darkTheme.onSurface }]}>
+            {statusSummaryText}
+          </Text>
+        </GlassCard>
+      )}
 
       {/* Active Capture Countdown (tapping shutter cancels) */}
       {countdownRemaining !== null && countdownRemaining > 0 && (
@@ -523,7 +723,11 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
               }}
               style={styles.sideControlButton}
             >
-              <Ionicons name="cloud-outline" size={21} color={brandColors.glassWhite} />
+              <Ionicons
+                name={isServerConnected ? 'cloud-outline' : 'cloud-offline-outline'}
+                size={21}
+                color={brandColors.glassWhite}
+              />
             </GlassButton>
           </Animated.View>
 
@@ -592,6 +796,7 @@ const styles = StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: brandColors.obsidian,
+    overflow: 'hidden',
   },
   viewfinderStage: {
     ...StyleSheet.absoluteFill,
@@ -601,6 +806,8 @@ const styles = StyleSheet.create({
   viewfinderFrame: {
     overflow: 'hidden',
     backgroundColor: brandColors.obsidian,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   topScrim: {
     position: 'absolute',
@@ -657,8 +864,9 @@ const styles = StyleSheet.create({
     alignItems: 'flex-end',
   },
   tooltipCard: {
-    marginTop: spacing.gutterSm,
+    position: 'absolute',
     maxWidth: 250,
+    zIndex: 15,
   },
   tooltipContent: {
     paddingHorizontal: spacing.gutterMd,

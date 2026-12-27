@@ -32,7 +32,6 @@ import { useAppState } from '../context/AppStateContext';
 import {
   formatBytes,
   getFileSize,
-  saveToDeviceGalleryIfEnabled,
   tempFileExists,
 } from '../services/storageService';
 import {
@@ -422,136 +421,41 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
     }
   }, [realPhotos, selectedIds.size]);
 
-  const sharePhotoToApps = useCallback(
-    async (uri: string, dialogTitle: string): Promise<boolean> => {
-      const available = await Sharing.isAvailableAsync();
-      if (!available) {
-        setNotice('Sharing is not available on this device');
-        return false;
-      }
-      await Sharing.shareAsync(uri, {
-        mimeType: 'image/jpeg',
-        dialogTitle,
-      });
-      return true;
-    },
-    []
-  );
-
   const handleSharePress = useCallback(() => {
     if (selectedPhotos.length === 0 || isActionBusy || isClearing) {
       return;
     }
 
-    if (selectedPhotos.length === 1) {
-      const photo = selectedPhotos[0];
-      Alert.alert('Share Photo', undefined, [
-        {
-          text: 'Share to Apps',
-          onPress: () => {
-            void (async () => {
-              setIsActionBusy(true);
-              try {
-                await sharePhotoToApps(photo.localUri, 'Share photo');
-              } catch (err) {
-                setNotice(
-                  err instanceof Error ? err.message : 'Unable to share photo'
-                );
-              } finally {
-                setIsActionBusy(false);
-              }
-            })();
-          },
-        },
-        {
-          text: 'Save to Gallery',
-          onPress: () => {
-            void (async () => {
-              setIsActionBusy(true);
-              try {
-                const res = await saveToDeviceGalleryIfEnabled(photo.localUri, true);
-                setNotice(
-                  res.saved
-                    ? 'Saved to Gallery'
-                    : res.error || 'Failed to save to Gallery'
-                );
-              } finally {
-                setIsActionBusy(false);
-              }
-            })();
-          },
-        },
-        { text: 'Cancel', style: 'cancel' },
-      ]);
-      return;
-    }
+    void (async () => {
+      setIsActionBusy(true);
+      setNotice(null);
+      try {
+        const available = await Sharing.isAvailableAsync();
+        if (!available) {
+          setNotice('Sharing is not available on this device');
+          return;
+        }
 
-    const total = selectedPhotos.length;
-    Alert.alert(
-      `Share ${total} Photos`,
-      'Save all to Gallery at once, or share to apps one by one.',
-      [
-        {
-          text: 'Save All to Gallery',
-          onPress: () => {
-            void (async () => {
-              setIsActionBusy(true);
-              try {
-                let savedCount = 0;
-                let lastError: string | undefined;
-                for (const photo of selectedPhotos) {
-                  const res = await saveToDeviceGalleryIfEnabled(
-                    photo.localUri,
-                    true
-                  );
-                  if (res.saved) {
-                    savedCount += 1;
-                  } else if (res.error) {
-                    lastError = res.error;
-                  }
-                }
-                if (savedCount > 0) {
-                  setNotice(`Saved ${savedCount} of ${total} photos to Gallery`);
-                } else {
-                  setNotice(lastError || 'Failed to save photos to Gallery');
-                }
-              } finally {
-                setIsActionBusy(false);
-              }
-            })();
-          },
-        },
-        {
-          text: 'Share to Apps (One by One)',
-          onPress: () => {
-            void (async () => {
-              setIsActionBusy(true);
-              try {
-                const available = await Sharing.isAvailableAsync();
-                if (!available) {
-                  setNotice('Sharing is not available on this device');
-                  return;
-                }
-                for (let i = 0; i < selectedPhotos.length; i += 1) {
-                  await Sharing.shareAsync(selectedPhotos[i].localUri, {
-                    mimeType: 'image/jpeg',
-                    dialogTitle: `Share photo ${i + 1} of ${total}`,
-                  });
-                }
-              } catch (err) {
-                setNotice(
-                  err instanceof Error ? err.message : 'Unable to share photos'
-                );
-              } finally {
-                setIsActionBusy(false);
-              }
-            })();
-          },
-        },
-        { text: 'Cancel', style: 'cancel' },
-      ]
-    );
-  }, [isActionBusy, isClearing, selectedPhotos, sharePhotoToApps]);
+        if (selectedPhotos.length === 1) {
+          await Sharing.shareAsync(selectedPhotos[0].localUri, {
+            mimeType: 'image/jpeg',
+            dialogTitle: 'Share photo',
+          });
+        } else {
+          for (let i = 0; i < selectedPhotos.length; i += 1) {
+            await Sharing.shareAsync(selectedPhotos[i].localUri, {
+              mimeType: 'image/jpeg',
+              dialogTitle: `Share photo ${i + 1} of ${selectedPhotos.length}`,
+            });
+          }
+        }
+      } catch (err) {
+        setNotice(err instanceof Error ? err.message : 'Unable to share photo');
+      } finally {
+        setIsActionBusy(false);
+      }
+    })();
+  }, [isActionBusy, isClearing, selectedPhotos]);
 
   const handleDeleteSelectedPress = useCallback(() => {
     if (selectedPhotos.length === 0 || isActionBusy || isClearing) {
@@ -808,43 +712,34 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
           </Text>
         </View>
 
-        {/* Grid or Empty State */}
+        {/* Grid or Free Empty State */}
         {realPhotos.length === 0 ? (
           <View style={styles.emptyContainer}>
-            <GlassCard
-              themeMode={settings.theme}
-              style={styles.emptyCard}
-              contentStyle={styles.emptyCardContent}
+            <View style={styles.emptyIconCircle}>
+              <Ionicons
+                name="cloud-done-outline"
+                size={28}
+                color={brandColors.syncSage}
+              />
+            </View>
+            <Text
+              style={[
+                typography.titleMd,
+                { color: theme.onSurface, textAlign: 'center' },
+              ]}
             >
-              <View style={styles.emptyIconCircle}>
-                <Ionicons
-                  name="cloud-done-outline"
-                  size={28}
-                  color={brandColors.syncSage}
-                />
-              </View>
-              <Text
-                style={[
-                  typography.titleMd,
-                  { color: theme.onSurface, textAlign: 'center' },
-                ]}
-              >
-                No temporary photos cached
-              </Text>
-              <Text
-                style={[
-                  typography.bodySm,
-                  {
-                    color: theme.onSurfaceVariant,
-                    textAlign: 'center',
-                    marginTop: spacing.gutterSm,
-                  },
-                ]}
-              >
-                Accepted photos remain safely in Click&apos;s private cache until
-                your server returns SERVER_VERIFIED confirmation.
-              </Text>
-            </GlassCard>
+              No temporary photos cached
+            </Text>
+            <Text
+              style={[
+                typography.bodySm,
+                styles.emptyDescription,
+                { color: theme.onSurfaceVariant },
+              ]}
+            >
+              Accepted photos remain safely in Click&apos;s private cache until
+              your server returns SERVER_VERIFIED confirmation.
+            </Text>
           </View>
         ) : (
           <FlatList
@@ -915,15 +810,17 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
               onPress={handleSharePress}
               style={({ pressed }) => [
                 styles.circleButton,
+                styles.circleButtonDark,
                 pressed && styles.controlPressed,
               ]}
             >
-              <Image
-                source={require('../../assets/circle-glass-dark.png')}
-                resizeMode="stretch"
-                pointerEvents="none"
-                style={styles.glassFillImage}
-              />
+              <View pointerEvents="none" style={styles.circleSurfaceClip}>
+                <Image
+                  source={require('../../assets/circle-glass-dark.png')}
+                  resizeMode="stretch"
+                  style={StyleSheet.absoluteFill}
+                />
+              </View>
               <Ionicons
                 name="share-social-outline"
                 size={20}
@@ -945,15 +842,17 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
               onPress={handleDeleteSelectedPress}
               style={({ pressed }) => [
                 styles.circleButton,
+                styles.circleButtonRose,
                 pressed && styles.controlPressed,
               ]}
             >
-              <Image
-                source={require('../../assets/circle-glass-rose.png')}
-                resizeMode="stretch"
-                pointerEvents="none"
-                style={styles.glassFillImage}
-              />
+              <View pointerEvents="none" style={styles.circleSurfaceClip}>
+                <Image
+                  source={require('../../assets/circle-glass-rose.png')}
+                  resizeMode="stretch"
+                  style={StyleSheet.absoluteFill}
+                />
+              </View>
               <Ionicons
                 name="trash-outline"
                 size={20}
@@ -988,24 +887,28 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
                 pressed && !clearDisabled && styles.controlPressed,
               ]}
             >
-              <Image
-                source={require('../../assets/pill-glass-clear-base.png')}
-                resizeMode="stretch"
-                pointerEvents="none"
-                style={[StyleSheet.absoluteFill, styles.glassFillImage]}
-              />
+              <View pointerEvents="none" style={styles.pillSurfaceClip}>
+                <Image
+                  source={require('../../assets/pill-glass-clear-base.png')}
+                  resizeMode="stretch"
+                  style={StyleSheet.absoluteFill}
+                />
 
-              {/* Red 3D liquid capsule sweep for 5s hold-to-force-erase */}
-              <Animated.Image
-                source={require('../../assets/pill-glass-clear-red-liquid.png')}
-                resizeMode="stretch"
-                pointerEvents="none"
-                style={[
-                  styles.redLiquidCapsule,
-                  { width: dockWidth },
-                  redLiquidAnimatedStyle,
-                ]}
-              />
+                {/* Red 3D liquid capsule sweep for 5s hold-to-force-erase */}
+                <Animated.View
+                  style={[
+                    styles.redLiquidCapsuleWrap,
+                    { width: dockWidth },
+                    redLiquidAnimatedStyle,
+                  ]}
+                >
+                  <Image
+                    source={require('../../assets/pill-glass-clear-red-liquid.png')}
+                    resizeMode="stretch"
+                    style={StyleSheet.absoluteFill}
+                  />
+                </Animated.View>
+              </View>
 
               <View style={styles.clearPillContent}>
                 <MaterialCommunityIcons
@@ -1109,16 +1012,15 @@ const styles = StyleSheet.create({
   },
   emptyContainer: {
     flex: 1,
+    alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: spacing.gutterXl,
     paddingBottom: 80,
   },
-  emptyCard: {
-    width: '100%',
-  },
-  emptyCardContent: {
-    padding: spacing.gutterXl,
-    alignItems: 'center',
+  emptyDescription: {
+    textAlign: 'center',
+    marginTop: spacing.gutterSm,
+    maxWidth: 280,
   },
   emptyIconCircle: {
     width: 52,
@@ -1184,10 +1086,22 @@ const styles = StyleSheet.create({
     width: CIRCLE_SIZE,
     height: CIRCLE_SIZE,
     borderRadius: CIRCLE_SIZE / 2,
+    borderWidth: 1,
     overflow: 'hidden',
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
+  },
+  circleButtonDark: {
+    borderColor: 'rgba(224, 232, 242, 0.30)',
+  },
+  circleButtonRose: {
+    borderColor: 'rgba(229, 161, 161, 0.44)',
+  },
+  circleSurfaceClip: {
+    ...StyleSheet.absoluteFill,
+    borderRadius: CIRCLE_SIZE / 2,
+    overflow: 'hidden',
   },
   centerClearWrap: {
     height: DOCK_HEIGHT,
@@ -1197,20 +1111,27 @@ const styles = StyleSheet.create({
     width: '100%',
     height: DOCK_HEIGHT,
     borderRadius: DOCK_RADIUS,
+    borderWidth: 1,
+    borderColor: 'rgba(224, 232, 242, 0.30)',
     overflow: 'hidden',
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
   },
-  glassFillImage: {
-    width: '100%',
-    height: '100%',
+  pillSurfaceClip: {
+    ...StyleSheet.absoluteFill,
+    borderRadius: DOCK_RADIUS,
+    overflow: 'hidden',
   },
-  redLiquidCapsule: {
+  redLiquidCapsuleWrap: {
     position: 'absolute',
     left: 0,
     top: 0,
-    height: DOCK_HEIGHT,
+    bottom: 0,
+    borderRadius: DOCK_RADIUS,
+    borderWidth: 1,
+    borderColor: 'rgba(245, 178, 186, 0.45)',
+    overflow: 'hidden',
   },
   foregroundIcon: {
     zIndex: 2,
