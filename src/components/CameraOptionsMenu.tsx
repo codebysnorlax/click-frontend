@@ -5,6 +5,7 @@ import { brandColors, radii, spacing, typography } from '../theme/tokens';
 import type {
   CameraAspectOption,
   CameraFlashOption,
+  CameraGridOption,
   CameraTimerOption,
 } from '../types/click';
 
@@ -14,9 +15,11 @@ interface CameraOptionsMenuProps {
   aspectRatio: CameraAspectOption;
   timerSeconds: CameraTimerOption;
   flashMode: CameraFlashOption;
+  gridMode: CameraGridOption;
   onChangeAspectRatio: (next: CameraAspectOption) => void;
   onChangeTimerSeconds: (next: CameraTimerOption) => void;
   onChangeFlashMode: (next: CameraFlashOption) => void;
+  onChangeGridMode: (next: CameraGridOption) => void;
   onOpenSettings: () => void;
   onInteract?: () => void;
 }
@@ -25,6 +28,7 @@ const ASPECT_OPTIONS: CameraAspectOption[] = ['Full', '9:16', '3:4', '1:1'];
 const TIMER_OPTIONS: { label: string; value: CameraTimerOption }[] = [
   { label: 'Off', value: 0 },
   { label: '3s', value: 3 },
+  { label: '5s', value: 5 },
   { label: '10s', value: 10 },
 ];
 const FLASH_OPTIONS: { label: string; value: CameraFlashOption }[] = [
@@ -40,9 +44,11 @@ export const CameraOptionsMenu: React.FC<CameraOptionsMenuProps> = ({
   aspectRatio,
   timerSeconds,
   flashMode,
+  gridMode,
   onChangeAspectRatio,
   onChangeTimerSeconds,
   onChangeFlashMode,
+  onChangeGridMode,
   onOpenSettings,
   onInteract,
 }) => {
@@ -242,6 +248,26 @@ export const CameraOptionsMenu: React.FC<CameraOptionsMenuProps> = ({
               </View>
             )}
           </View>
+
+          {/* Grid (one-tap toggle) */}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gridMode === '3x3' ? 'Hide 3x3 grid' : 'Show 3x3 grid'}
+            accessibilityState={{ selected: gridMode === '3x3' }}
+            onPress={() => {
+              onInteract?.();
+              onChangeGridMode(gridMode === '3x3' ? 'off' : '3x3');
+            }}
+            hitSlop={8}
+            style={({ pressed }) => [styles.iconButton, pressed && styles.pressed]}
+          >
+            <Ionicons
+              name="grid-outline"
+              size={19}
+              color={gridMode === '3x3' ? brandColors.syncSage : brandColors.glassWhite}
+              style={styles.iconShadow}
+            />
+          </Pressable>
 
           {/* Settings */}
           <Pressable

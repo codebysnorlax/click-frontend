@@ -27,6 +27,7 @@ import {
 import { GlassButton } from '../components/GlassButton';
 import { GlassCard } from '../components/GlassCard';
 import { StatusDot } from '../components/StatusDot';
+import { ZoomDialOverlay } from '../components/ZoomDialOverlay';
 import { useAppState } from '../context/AppStateContext';
 import { normalizeServerUrl } from '../services/apiClient';
 import { deleteTempFile, moveCaptureToTemp } from '../services/storageService';
@@ -34,6 +35,7 @@ import { brandColors, getTheme, radii, spacing, typography } from '../theme/toke
 import type {
   CameraAspectOption,
   CameraFlashOption,
+  CameraGridOption,
   CameraTimerOption,
   RootStackParamList,
 } from '../types/click';
@@ -141,6 +143,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   const [aspectRatio, setAspectRatio] = useState<CameraAspectOption>('3:4');
   const [timerSeconds, setTimerSeconds] = useState<CameraTimerOption>(0);
   const [flashMode, setFlashMode] = useState<CameraFlashOption>('off');
+  const [gridMode, setGridMode] = useState<CameraGridOption>('off');
   const [isAppActive, setIsAppActive] = useState(AppState.currentState === 'active');
   const [rootSize, setRootSize] = useState<{ width: number; height: number } | null>(null);
   const [mountedCameraKey, setMountedCameraKey] = useState<string | null>(null);
@@ -151,19 +154,43 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   const [pendingCapture, setPendingCapture] = useState<PendingCapture | null>(null);
   const [captureError, setCaptureError] = useState<string | null>(null);
   const [zoom, setZoom] = useState(0);
+  const [showZoomDial, setShowZoomDial] = useState(false);
 
   const zoomRef = useRef(0);
   zoomRef.current = zoom;
   const lastAppliedZoomRef = useRef(0);
   const pinchStartDistRef = useRef<number | null>(null);
   const pinchStartZoomRef = useRef(0);
+  const zoomHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearZoomHideTimer = useCallback(() => {
+    if (zoomHideTimerRef.current) {
+      clearTimeout(zoomHideTimerRef.current);
+      zoomHideTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleZoomDialHide = useCallback(() => {
+    clearZoomHideTimer();
+    zoomHideTimerRef.current = setTimeout(() => {
+      setShowZoomDial(false);
+    }, 1100);
+  }, [clearZoomHideTimer]);
 
   const resetZoom = useCallback(() => {
+    clearZoomHideTimer();
     pinchStartDistRef.current = null;
     lastAppliedZoomRef.current = 0;
     zoomRef.current = 0;
     setZoom(0);
-  }, []);
+    setShowZoomDial(false);
+  }, [clearZoomHideTimer]);
+
+  useEffect(() => {
+    return () => {
+      clearZoomHideTimer();
+    };
+  }, [clearZoomHideTimer]);
 
   const pinchPanResponder = useMemo(
     () =>
@@ -176,7 +203,9 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
         onPanResponderGrant: (evt) => {
           const dist = getTouchDistance(evt.nativeEvent.touches);
           if (dist > 0) {
+            clearZoomHideTimer();
             setShowStatusTooltip(false);
+            setShowZoomDial(true);
             pinchStartDistRef.current = dist;
             pinchStartZoomRef.current = zoomRef.current;
           }
@@ -185,17 +214,22 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
           const touches = evt.nativeEvent.touches;
           if (touches.length < 2) {
             pinchStartDistRef.current = null;
+            scheduleZoomDialHide();
             return;
           }
           const dist = getTouchDistance(touches);
           if (dist <= 0) return;
 
           if (pinchStartDistRef.current === null || pinchStartDistRef.current <= 0) {
+            clearZoomHideTimer();
+            setShowZoomDial(true);
             pinchStartDistRef.current = dist;
             pinchStartZoomRef.current = zoomRef.current;
             return;
           }
 
+          clearZoomHideTimer();
+          setShowZoomDial(true);
           const ratio = dist / pinchStartDistRef.current;
           const nextZoom = Math.min(
             1,
@@ -213,12 +247,14 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
         },
         onPanResponderRelease: () => {
           pinchStartDistRef.current = null;
+          scheduleZoomDialHide();
         },
         onPanResponderTerminate: () => {
           pinchStartDistRef.current = null;
+          scheduleZoomDialHide();
         },
       }),
-    []
+    [clearZoomHideTimer, scheduleZoomDialHide]
   );
 
   const stageWidth = rootSize?.width ?? Math.round(screenWidth);
@@ -612,6 +648,15 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
               onCameraReady={() => setCameraReady(true)}
             />
           ) : null}
+
+          {gridMode === '3x3' && (
+            <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+              <View style={[styles.gridLineV, { left: '33.333%' }]} />
+              <View style={[styles.gridLineV, { left: '66.666%' }]} />
+              <View style={[styles.gridLineH, { top: '33.333%' }]} />
+              <View style={[styles.gridLineH, { top: '66.666%' }]} />
+            </View>
+          )}
         </View>
       </View>
 
@@ -640,9 +685,11 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
           aspectRatio={aspectRatio}
           timerSeconds={timerSeconds}
           flashMode={flashMode}
+          gridMode={gridMode}
           onChangeAspectRatio={handleChangeAspectRatio}
           onChangeTimerSeconds={setTimerSeconds}
           onChangeFlashMode={setFlashMode}
+          onChangeGridMode={setGridMode}
           onInteract={() => setShowStatusTooltip(false)}
           onOpenSettings={() => {
             setShowStatusTooltip(false);
@@ -781,6 +828,25 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
         </View>
       </View>
 
+      {/* Translucent optical-glass rotary zoom arc (pinch or drag directly) */}
+      <ZoomDialOverlay
+        zoom={zoom}
+        visible={showZoomDial && !pendingCapture && countdownRemaining === null}
+        bottomOffset={insets.bottom + 112}
+        onDragStart={() => {
+          clearZoomHideTimer();
+          setShowStatusTooltip(false);
+          setShowZoomDial(true);
+        }}
+        onChangeZoom={(nextZoom) => {
+          clearZoomHideTimer();
+          lastAppliedZoomRef.current = nextZoom;
+          zoomRef.current = nextZoom;
+          setZoom(nextZoom);
+        }}
+        onDragEnd={scheduleZoomDialHide}
+      />
+
       {/* Single continuous physical photo extraction & 5s confirmation layer */}
       <ConfirmationOverlay
         capture={pendingCapture}
@@ -808,6 +874,20 @@ const styles = StyleSheet.create({
     backgroundColor: brandColors.obsidian,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  gridLineV: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    width: StyleSheet.hairlineWidth,
+    backgroundColor: 'rgba(255, 255, 255, 0.36)',
+  },
+  gridLineH: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: 'rgba(255, 255, 255, 0.36)',
   },
   topScrim: {
     position: 'absolute',

@@ -142,5 +142,6 @@ export type RootStackParamList = {
 };
 
 export type CameraAspectOption = 'Full' | '9:16' | '3:4' | '1:1';
-export type CameraTimerOption = 0 | 3 | 10;
+export type CameraTimerOption = 0 | 3 | 5 | 10;
 export type CameraFlashOption = 'off' | 'on' | 'auto';
+export type CameraGridOption = 'off' | '3x3';
