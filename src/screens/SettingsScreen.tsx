@@ -642,7 +642,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
           {!collapsed.about && (
             <View style={styles.sectionBody}>
               {renderRow('Application', 'Click')}
-              {renderRow('App Version', 'v01.01.02', { mono: true })}
+              {renderRow('App Version', 'v01.01.03', { mono: true })}
               {/* Populated once the server API version endpoint is available */}
               {renderRow('Server API Version', 'v--.--.--', { mono: true })}
             </View>

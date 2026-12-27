@@ -5,7 +5,6 @@ import {
   Easing,
   LayoutChangeEvent,
   PanResponder,
-  Pressable,
   StyleSheet,
   Text,
   useWindowDimensions,
@@ -26,6 +25,7 @@ import {
 } from '../components/ConfirmationOverlay';
 import { GlassButton } from '../components/GlassButton';
 import { GlassCard } from '../components/GlassCard';
+import { GravityShutterButton } from '../components/GravityShutterButton';
 import { StatusDot } from '../components/StatusDot';
 import { ZoomDialOverlay } from '../components/ZoomDialOverlay';
 import { useAppState } from '../context/AppStateContext';
@@ -41,8 +41,6 @@ import type {
 } from '../types/click';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Camera'>;
-
-const SHUTTER_TICKS = Array.from({ length: 24 }, (_, idx) => idx * 15);
 
 function mapAspectToCameraRatio(option: CameraAspectOption): CameraRatio {
   switch (option) {
@@ -135,7 +133,6 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   const timerHandleRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const captureLockRef = useRef<boolean>(false);
 
-  const shutterRingFillAnim = useRef(new Animated.Value(0)).current;
   const cloudPulseAnim = useRef(new Animated.Value(1)).current;
   const darkTheme = getTheme('dark');
 
@@ -155,6 +152,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   const [captureError, setCaptureError] = useState<string | null>(null);
   const [zoom, setZoom] = useState(0);
   const [showZoomDial, setShowZoomDial] = useState(false);
+  const [shutterPulse, setShutterPulse] = useState(0);
 
   const zoomRef = useRef(0);
   zoomRef.current = zoom;
@@ -311,23 +309,8 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   );
 
   const triggerShutterEffects = useCallback(() => {
-    shutterRingFillAnim.stopAnimation();
-    shutterRingFillAnim.setValue(0);
-    Animated.sequence([
-      Animated.timing(shutterRingFillAnim, {
-        toValue: 0.92,
-        duration: 110,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(shutterRingFillAnim, {
-        toValue: 0,
-        duration: 220,
-        easing: Easing.inOut(Easing.cubic),
-        useNativeDriver: true,
-      }),
-    ]).start();
-  }, [shutterRingFillAnim]);
+    setShutterPulse((prev) => prev + 1);
+  }, []);
 
   const triggerCloudPulse = useCallback(() => {
     cloudPulseAnim.stopAnimation();
@@ -778,43 +761,15 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
             </GlassButton>
           </Animated.View>
 
-          <Pressable
-            accessibilityRole="button"
+          <GravityShutterButton
+            active={isFocused && isAppActive && !pendingCapture}
+            disabled={shutterDisabled}
             accessibilityLabel={
               countdownRemaining !== null ? 'Cancel countdown' : 'Capture photo'
             }
-            accessibilityState={{ disabled: shutterDisabled }}
-            disabled={shutterDisabled}
+            capturePulse={shutterPulse}
             onPress={handleShutterPress}
-            style={[
-              styles.shutterOuter,
-              shutterDisabled && styles.shutterDisabled,
-            ]}
-          >
-            <View pointerEvents="none" style={styles.shutterTickRing}>
-              {SHUTTER_TICKS.map((deg) => (
-                <View
-                  key={deg}
-                  style={[
-                    styles.shutterTickSlot,
-                    { transform: [{ rotate: `${deg}deg` }] },
-                  ]}
-                >
-                  <View style={styles.shutterTickMark} />
-                </View>
-              ))}
-            </View>
-            <Animated.View
-              pointerEvents="none"
-              style={[
-                styles.shutterRingFill,
-                { opacity: shutterRingFillAnim },
-              ]}
-            />
-            <View style={styles.shutterInner}>
-              <View style={styles.shutterInnerRing} />
-            </View>
-          </Pressable>
+          />
 
           <GlassButton
             themeMode="dark"
@@ -1000,61 +955,5 @@ const styles = StyleSheet.create({
   sideControlButton: {
     width: 48,
     height: 48,
-  },
-  shutterOuter: {
-    width: 80,
-    height: 80,
-    borderRadius: 40,
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.42)',
-    backgroundColor: 'rgba(10, 13, 18, 0.42)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    position: 'relative',
-    overflow: 'hidden',
-  },
-  shutterTickRing: {
-    ...StyleSheet.absoluteFill,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  shutterTickSlot: {
-    position: 'absolute',
-    width: 80,
-    height: 80,
-    alignItems: 'center',
-  },
-  shutterTickMark: {
-    width: 1.5,
-    height: 7,
-    marginTop: 1.5,
-    borderRadius: 1,
-    backgroundColor: 'rgba(255, 255, 255, 0.34)',
-  },
-  shutterRingFill: {
-    ...StyleSheet.absoluteFill,
-    borderRadius: 40,
-    backgroundColor: '#FFFFFF',
-  },
-  shutterInner: {
-    width: 60,
-    height: 60,
-    borderRadius: 30,
-    backgroundColor: '#F3F6F9',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.95)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    zIndex: 1,
-  },
-  shutterInnerRing: {
-    width: 50,
-    height: 50,
-    borderRadius: 25,
-    borderWidth: 1,
-    borderColor: 'rgba(10, 13, 18, 0.14)',
-  },
-  shutterDisabled: {
-    opacity: 0.45,
   },
 });
