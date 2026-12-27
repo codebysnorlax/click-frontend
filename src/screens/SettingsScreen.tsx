@@ -7,7 +7,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import { Feather, Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -234,9 +234,9 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
             }}
             style={styles.themeButton}
           >
-            <Ionicons
-              name={settings.theme === 'dark' ? 'sunny-outline' : 'moon-outline'}
-              size={20}
+            <Feather
+              name={settings.theme === 'dark' ? 'sun' : 'moon'}
+              size={19}
               color={theme.onSurface}
             />
           </GlassButton>
@@ -642,7 +642,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
           {!collapsed.about && (
             <View style={styles.sectionBody}>
               {renderRow('Application', 'Click')}
-              {renderRow('App Version', 'v1.0.2', { mono: true })}
+              {renderRow('App Version', 'v1.0.3', { mono: true })}
               {renderRow('Server API Version', 'v1', { mono: true })}
             </View>
           )}

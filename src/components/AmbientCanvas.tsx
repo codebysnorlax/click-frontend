@@ -44,7 +44,7 @@ export const AmbientCanvas: React.FC<AmbientCanvasProps> = ({
         style={[
           StyleSheet.absoluteFill,
           styles.fullImage,
-          { opacity: themeMode === 'dark' ? 0.045 : 0.035 },
+          { opacity: themeMode === 'dark' ? 0.11 : 0.08 },
         ]}
       />
       {children}

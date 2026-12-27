@@ -4,6 +4,7 @@ import {
   BackHandler,
   Easing,
   Image,
+  LayoutChangeEvent,
   Pressable,
   StyleSheet,
   Text,
@@ -32,8 +33,9 @@ const CONFIRMATION_DURATION_MS = 5000;
 const CANCEL_ROSE = '#E5A1A1';
 
 /**
- * 5-second Photo Confirmation Overlay with 3D liquid-glass pills,
- * native-driven "Grab & Present" entrance, and "Fly to Cloud" accept flight.
+ * 5-second Photo Confirmation Overlay with 3D convex liquid-glass pill PNGs,
+ * native-driven rounded `translateX` liquid fill, "Grab & Present" entrance,
+ * and "Fly to Cloud" accept flight.
  * Uses a synchronous `settledRef` guard so `Cancel`, `Done`, and the 5s auto-accept timer
  * can never settle or queue the same capture more than once.
  */
@@ -48,11 +50,10 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
 
   const settledRef = useRef<boolean>(false);
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const liquidStartedForIdRef = useRef<string | null>(null);
 
-  // Non-native width progress for the 5-second emerald fill
-  const fillAnim = useRef(new Animated.Value(0)).current;
-
-  // Native-driven entrance & exit animations (60fps)
+  // Native-driven entrance, liquid slide, and exit animations (60fps)
+  const liquidTranslateX = useRef(new Animated.Value(-200)).current;
   const backdropOpacity = useRef(new Animated.Value(0)).current;
   const cardScale = useRef(new Animated.Value(1.09)).current;
   const cardOpacity = useRef(new Animated.Value(0.85)).current;
@@ -62,6 +63,7 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
   const pillsTranslateY = useRef(new Animated.Value(16)).current;
   const pillsOpacity = useRef(new Animated.Value(0)).current;
 
+  const [pillWidth, setPillWidth] = useState(0);
   const [isFlyingOut, setIsFlyingOut] = useState(false);
   const [isSettling, setIsSettling] = useState<boolean>(false);
 
@@ -78,8 +80,8 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
       clearTimeout(timeoutRef.current);
       timeoutRef.current = null;
     }
-    fillAnim.stopAnimation();
-  }, [fillAnim]);
+    liquidTranslateX.stopAnimation();
+  }, [liquidTranslateX]);
 
   const handleSettle = useCallback(
     (mode: 'cancel' | 'accept') => {
@@ -195,17 +197,18 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
     if (!capture) {
       clearTimers();
       settledRef.current = false;
+      liquidStartedForIdRef.current = null;
       setIsSettling(false);
       setIsFlyingOut(false);
       return;
     }
 
     settledRef.current = false;
+    liquidStartedForIdRef.current = null;
     setIsSettling(false);
     setIsFlyingOut(false);
 
     // Reset animation values for "Grab & Present" entrance
-    fillAnim.setValue(0);
     backdropOpacity.setValue(0);
     cardScale.setValue(1.09);
     cardOpacity.setValue(0.85);
@@ -248,13 +251,6 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
       }),
     ]).start();
 
-    Animated.timing(fillAnim, {
-      toValue: 1,
-      duration: CONFIRMATION_DURATION_MS,
-      easing: Easing.linear,
-      useNativeDriver: false,
-    }).start();
-
     timeoutRef.current = setTimeout(() => {
       handleSettle('accept');
     }, CONFIRMATION_DURATION_MS);
@@ -276,21 +272,40 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
     cardTranslateX,
     cardTranslateY,
     clearTimers,
-    fillAnim,
     flyFadeProgress,
     handleSettle,
     pillsOpacity,
     pillsTranslateY,
   ]);
 
+  // Start the native-driven rounded liquid capsule slide once pillWidth is measured
+  useEffect(() => {
+    if (!capture || pillWidth <= 0) {
+      return;
+    }
+    if (liquidStartedForIdRef.current === capture.id) {
+      return;
+    }
+    liquidStartedForIdRef.current = capture.id;
+    liquidTranslateX.setValue(-pillWidth);
+    Animated.timing(liquidTranslateX, {
+      toValue: 0,
+      duration: CONFIRMATION_DURATION_MS,
+      easing: Easing.linear,
+      useNativeDriver: true,
+    }).start();
+  }, [capture, liquidTranslateX, pillWidth]);
+
+  const handleDonePillLayout = useCallback((event: LayoutChangeEvent) => {
+    const nextWidth = Math.round(event.nativeEvent.layout.width);
+    if (nextWidth > 0) {
+      setPillWidth((prev) => (prev === nextWidth ? prev : nextWidth));
+    }
+  }, []);
+
   if (!capture) {
     return null;
   }
-
-  const fillWidth = fillAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: ['0%', '100%'],
-  });
 
   const flyCardOpacity = flyFadeProgress.interpolate({
     inputRange: [0, 0.75, 1],
@@ -340,7 +355,7 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
         </Animated.View>
       </View>
 
-      {/* 3D Optical Glass Cancel / Done Pills */}
+      {/* 3D Convex Liquid-Glass Cancel / Done Pills */}
       <Animated.View
         style={[
           styles.actionsDock,
@@ -359,13 +374,15 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
             onPress={() => handleSettle('cancel')}
             style={({ pressed }) => [
               styles.actionPill,
-              styles.cancelPill,
               pressed && !isSettling && styles.pillPressed,
             ]}
           >
-            <View pointerEvents="none" style={styles.cancelUpperSheen} />
-            <View pointerEvents="none" style={styles.cancelBottomDepth} />
-            <View pointerEvents="none" style={styles.pillTopSpec} />
+            <Image
+              source={require('../../assets/pill-glass-cancel.png')}
+              resizeMode="stretch"
+              pointerEvents="none"
+              style={[StyleSheet.absoluteFill, styles.pillBgImage]}
+            />
             <View style={styles.pillContent}>
               <Ionicons name="close" size={18} color={CANCEL_ROSE} />
               <Text style={[typography.labelLg, { color: CANCEL_ROSE }]}>
@@ -378,24 +395,37 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
             accessibilityRole="button"
             accessibilityLabel="Done and queue photo"
             disabled={isSettling}
+            onLayout={handleDonePillLayout}
             onPress={() => handleSettle('accept')}
             style={({ pressed }) => [
               styles.actionPill,
-              styles.donePill,
               pressed && !isSettling && styles.pillPressed,
             ]}
           >
-            <Animated.View
+            <Image
+              source={require('../../assets/pill-glass-done-base.png')}
+              resizeMode="stretch"
               pointerEvents="none"
-              style={[styles.emeraldLiquidFill, { width: fillWidth }]}
-            >
-              <View style={styles.fillUpperBand} />
-              <View style={styles.fillTopRim} />
-              <View style={styles.fillLowerDepth} />
-              <View style={styles.fillInnerGlowStrip} />
-              <View style={styles.fillMeniscusEdge} />
-            </Animated.View>
-            <View pointerEvents="none" style={styles.pillTopSpec} />
+              style={[StyleSheet.absoluteFill, styles.pillBgImage]}
+            />
+            {pillWidth > 0 && (
+              <Animated.View
+                pointerEvents="none"
+                style={[
+                  styles.liquidCapsuleWrap,
+                  {
+                    width: pillWidth,
+                    transform: [{ translateX: liquidTranslateX }],
+                  },
+                ]}
+              >
+                <Image
+                  source={require('../../assets/pill-glass-done-liquid.png')}
+                  resizeMode="stretch"
+                  style={styles.pillBgImage}
+                />
+              </Animated.View>
+            )}
             <View style={styles.pillContent}>
               <Ionicons name="checkmark" size={18} color="#A6DFC0" />
               <Text style={[typography.labelLg, { color: brandColors.glassWhite }]}>
@@ -458,90 +488,21 @@ const styles = StyleSheet.create({
     height: 50,
     borderRadius: radii.full,
     overflow: 'hidden',
-    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
   },
-  cancelPill: {
-    backgroundColor: 'rgba(28, 18, 22, 0.76)',
-    borderColor: 'rgba(229, 161, 161, 0.38)',
+  pillBgImage: {
+    width: '100%',
+    height: '100%',
   },
-  cancelUpperSheen: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    height: '44%',
-    backgroundColor: 'rgba(255, 255, 255, 0.08)',
-  },
-  cancelBottomDepth: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
-    height: '24%',
-    backgroundColor: 'rgba(0, 0, 0, 0.24)',
-  },
-  donePill: {
-    backgroundColor: 'rgba(14, 30, 22, 0.80)',
-    borderColor: 'rgba(137, 196, 165, 0.44)',
-  },
-  emeraldLiquidFill: {
+  liquidCapsuleWrap: {
     position: 'absolute',
     left: 0,
     top: 0,
     bottom: 0,
+    borderRadius: radii.full,
     overflow: 'hidden',
-    backgroundColor: 'rgba(58, 148, 104, 0.56)',
-  },
-  fillUpperBand: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    height: '46%',
-    backgroundColor: 'rgba(255, 255, 255, 0.14)',
-  },
-  fillTopRim: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    height: 1,
-    backgroundColor: 'rgba(214, 255, 232, 0.58)',
-  },
-  fillLowerDepth: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
-    height: '26%',
-    backgroundColor: 'rgba(8, 32, 20, 0.34)',
-  },
-  fillInnerGlowStrip: {
-    position: 'absolute',
-    right: 2.5,
-    top: 0,
-    bottom: 0,
-    width: 10,
-    backgroundColor: 'rgba(137, 196, 165, 0.28)',
-  },
-  fillMeniscusEdge: {
-    position: 'absolute',
-    right: 0,
-    top: 0,
-    bottom: 0,
-    width: 2.5,
-    backgroundColor: 'rgba(196, 250, 220, 0.88)',
-  },
-  pillTopSpec: {
-    position: 'absolute',
-    top: 0,
-    left: 16,
-    right: 16,
-    height: 1,
-    backgroundColor: 'rgba(255, 255, 255, 0.36)',
   },
   pillContent: {
     flexDirection: 'row',
