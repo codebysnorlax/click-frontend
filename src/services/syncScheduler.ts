@@ -17,7 +17,9 @@ import {
   getUploadStatus,
   initiateUpload,
   isAuthRevokedStatus,
+  markServerEndpointReachable,
   normalizeServerUrl,
+  resolveActiveServerEndpoint,
   REVOKED_DEVICE_ERROR,
   uploadContent,
 } from './apiClient';
@@ -460,9 +462,12 @@ async function runSyncBatch(): Promise<void> {
       return;
     }
 
-    const fallbackUrl = normalizeServerUrl(settings.fallbackServerUrl);
-    let activeBaseUrl = primaryUrl;
-    let switchedToFallback = false;
+    const initialEndpoint = resolveActiveServerEndpoint(
+      settings.serverUrl,
+      settings.fallbackServerUrl
+    );
+    let activeBaseUrl = initialEndpoint ? initialEndpoint.activeUrl : primaryUrl;
+    let switchedEndpoint = false;
 
     const pending = await getPendingUploadPhotos();
     for (const photo of pending) {
@@ -473,9 +478,22 @@ async function runSyncBatch(): Promise<void> {
       }
 
       const uploadTimeoutMs = (latestSettings.uploadTimeoutSeconds || 60) * 1000;
-      const latestFallback = normalizeServerUrl(latestSettings.fallbackServerUrl) ?? fallbackUrl;
+      const latestEndpoint =
+        resolveActiveServerEndpoint(
+          latestSettings.serverUrl,
+          latestSettings.fallbackServerUrl
+        ) ?? initialEndpoint;
+
+      if (!switchedEndpoint && latestEndpoint && latestEndpoint.activeUrl !== activeBaseUrl) {
+        activeBaseUrl = latestEndpoint.activeUrl;
+      }
+
+      const secondaryUrl =
+        latestEndpoint && latestEndpoint.primaryUrl === activeBaseUrl
+          ? latestEndpoint.fallbackUrl
+          : latestEndpoint?.primaryUrl ?? null;
       const canFallback =
-        !switchedToFallback && Boolean(latestFallback && latestFallback !== activeBaseUrl);
+        !switchedEndpoint && Boolean(secondaryUrl && secondaryUrl !== activeBaseUrl);
 
       let outcome = await uploadSinglePhoto(
         photo,
@@ -484,14 +502,22 @@ async function runSyncBatch(): Promise<void> {
         canFallback
       );
 
-      if (outcome.networkFailed && canFallback && latestFallback) {
-        activeBaseUrl = latestFallback;
-        switchedToFallback = true;
+      if (outcome.networkFailed && canFallback && secondaryUrl) {
+        activeBaseUrl = secondaryUrl;
+        switchedEndpoint = true;
         outcome = await uploadSinglePhoto(
           outcome.photo ?? photo,
           activeBaseUrl,
           uploadTimeoutMs,
           false
+        );
+      }
+
+      if (!outcome.failed && !outcome.networkFailed && !outcome.revoked) {
+        markServerEndpointReachable(
+          latestSettings.serverUrl,
+          latestSettings.fallbackServerUrl,
+          activeBaseUrl
         );
       }
 

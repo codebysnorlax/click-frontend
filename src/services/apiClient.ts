@@ -192,6 +192,115 @@ export function normalizeServerUrl(rawUrl: string): string | null {
   return trimmed;
 }
 
+let preferFallbackEndpoint = false;
+let preferredScopePrimaryUrl: string | null = null;
+let preferredScopeFallbackUrl: string | null = null;
+
+function normalizeDistinctFallback(
+  primaryUrl: string,
+  fallbackServerUrl?: string
+): string | null {
+  const rawFallback = fallbackServerUrl
+    ? normalizeServerUrl(fallbackServerUrl)
+    : null;
+  return rawFallback && rawFallback !== primaryUrl ? rawFallback : null;
+}
+
+function syncPreferredEndpointScope(
+  primaryUrl: string | null,
+  fallbackUrl: string | null
+): void {
+  if (
+    primaryUrl !== preferredScopePrimaryUrl ||
+    fallbackUrl !== preferredScopeFallbackUrl
+  ) {
+    preferFallbackEndpoint = false;
+    preferredScopePrimaryUrl = primaryUrl;
+    preferredScopeFallbackUrl = fallbackUrl;
+  }
+}
+
+export function resetPreferredServerEndpoint(): void {
+  preferFallbackEndpoint = false;
+}
+
+export function isFallbackEndpointPreferred(
+  serverUrl: string,
+  fallbackServerUrl?: string
+): boolean {
+  const primaryUrl = normalizeServerUrl(serverUrl);
+  if (!primaryUrl) {
+    return false;
+  }
+  const fallbackUrl = normalizeDistinctFallback(primaryUrl, fallbackServerUrl);
+  if (!fallbackUrl) {
+    return false;
+  }
+  syncPreferredEndpointScope(primaryUrl, fallbackUrl);
+  return preferFallbackEndpoint;
+}
+
+export interface ResolvedServerEndpoint {
+  primaryUrl: string;
+  fallbackUrl: string | null;
+  activeUrl: string;
+  secondaryUrl: string | null;
+  usingFallback: boolean;
+}
+
+export function resolveActiveServerEndpoint(
+  serverUrl: string,
+  fallbackServerUrl?: string
+): ResolvedServerEndpoint | null {
+  const primaryUrl = normalizeServerUrl(serverUrl);
+  if (!primaryUrl) {
+    return null;
+  }
+  const fallbackUrl = normalizeDistinctFallback(primaryUrl, fallbackServerUrl);
+  syncPreferredEndpointScope(primaryUrl, fallbackUrl);
+
+  if (fallbackUrl && preferFallbackEndpoint) {
+    return {
+      primaryUrl,
+      fallbackUrl,
+      activeUrl: fallbackUrl,
+      secondaryUrl: primaryUrl,
+      usingFallback: true,
+    };
+  }
+
+  return {
+    primaryUrl,
+    fallbackUrl,
+    activeUrl: primaryUrl,
+    secondaryUrl: fallbackUrl,
+    usingFallback: false,
+  };
+}
+
+export function markServerEndpointReachable(
+  serverUrl: string,
+  fallbackServerUrl: string | undefined,
+  reachableUrl: string
+): void {
+  const primaryUrl = normalizeServerUrl(serverUrl);
+  if (!primaryUrl) {
+    return;
+  }
+  const fallbackUrl = normalizeDistinctFallback(primaryUrl, fallbackServerUrl);
+  syncPreferredEndpointScope(primaryUrl, fallbackUrl);
+
+  const normalizedUsed = normalizeServerUrl(reachableUrl);
+  if (!normalizedUsed) {
+    return;
+  }
+  if (fallbackUrl && normalizedUsed === fallbackUrl) {
+    preferFallbackEndpoint = true;
+  } else if (normalizedUsed === primaryUrl) {
+    preferFallbackEndpoint = false;
+  }
+}
+
 const UNCONFIGURED_URL_ERROR = 'Enter a server URL to connect.';
 
 function formatHttpStatusError(status: number): string {
@@ -360,6 +469,7 @@ export async function pairDevice(
         error: "Pairing failed because the server didn't return a device token. Try again.",
       };
     }
+    resetPreferredServerEndpoint();
     await setDeviceToken(result.data.deviceToken);
   }
 
@@ -376,8 +486,8 @@ async function executeDeviceAuthRequest<T>(
   jsonBody?: unknown,
   tokenOverride?: string | null
 ): Promise<ApiResult<T>> {
-  const baseUrl = normalizeServerUrl(serverUrl);
-  if (!baseUrl) {
+  const resolved = resolveActiveServerEndpoint(serverUrl, fallbackServerUrl);
+  if (!resolved) {
     return {
       ok: false,
       code: 'UNCONFIGURED',
@@ -416,16 +526,36 @@ async function executeDeviceAuthRequest<T>(
     ...(body !== undefined ? { body } : {}),
   };
 
-  const primaryRes = await executeJsonRequest<T>(`${baseUrl}${path}`, init, timeoutMs);
-
-  if (!primaryRes.ok && (primaryRes.code === 'NETWORK' || primaryRes.code === 'TIMEOUT')) {
-    const fallbackBase = fallbackServerUrl ? normalizeServerUrl(fallbackServerUrl) : null;
-    if (fallbackBase && fallbackBase !== baseUrl) {
-      return executeJsonRequest<T>(`${fallbackBase}${path}`, init, timeoutMs);
-    }
+  const firstRes = await executeJsonRequest<T>(
+    `${resolved.activeUrl}${path}`,
+    init,
+    timeoutMs
+  );
+  if (firstRes.ok) {
+    markServerEndpointReachable(serverUrl, fallbackServerUrl, resolved.activeUrl);
+    return firstRes;
   }
 
-  return primaryRes;
+  if (
+    resolved.secondaryUrl &&
+    (firstRes.code === 'NETWORK' || firstRes.code === 'TIMEOUT')
+  ) {
+    const secondRes = await executeJsonRequest<T>(
+      `${resolved.secondaryUrl}${path}`,
+      init,
+      timeoutMs
+    );
+    if (secondRes.ok) {
+      markServerEndpointReachable(
+        serverUrl,
+        fallbackServerUrl,
+        resolved.secondaryUrl
+      );
+    }
+    return secondRes;
+  }
+
+  return firstRes;
 }
 
 export async function getDeviceMe(
@@ -807,6 +937,7 @@ export interface ServerHealthPingResult {
   ok: boolean;
   pingMs: number | null;
   usedFallback?: boolean;
+  isNetworkOrTimeout?: boolean;
   revoked?: boolean;
   error?: string;
   serverId?: string;
@@ -815,11 +946,7 @@ export interface ServerHealthPingResult {
   deviceName?: string;
 }
 
-async function attemptAuthHealthPing(
-  baseUrl: string,
-  headers: Record<string, string>,
-  timeoutMs: number
-): Promise<
+type AuthPingAttempt =
   | {
       ok: true;
       pingMs: number;
@@ -828,8 +955,13 @@ async function attemptAuthHealthPing(
       apiVersion?: string;
       deviceName?: string;
     }
-  | { ok: false; isNetworkOrTimeout: boolean; revoked: boolean; error: string }
-> {
+  | { ok: false; isNetworkOrTimeout: boolean; revoked: boolean; error: string };
+
+async function attemptAuthHealthPing(
+  baseUrl: string,
+  headers: Record<string, string>,
+  timeoutMs: number
+): Promise<AuthPingAttempt> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const nowFn =
@@ -915,20 +1047,10 @@ async function attemptAuthHealthPing(
   }
 }
 
-export async function pingServerHealth(
-  serverUrl: string,
-  fallbackServerUrl?: string,
-  timeoutMs = 2500
-): Promise<ServerHealthPingResult> {
-  const baseUrl = normalizeServerUrl(serverUrl);
-  if (!baseUrl) {
-    return {
-      ok: false,
-      pingMs: null,
-      error: UNCONFIGURED_URL_ERROR,
-    };
-  }
-
+async function prepareHealthPingHeaders(): Promise<
+  | { ok: true; headers: Record<string, string> }
+  | { ok: false; result: ServerHealthPingResult }
+> {
   const [token, deviceUid] = await Promise.all([
     getDeviceToken(),
     getStableDeviceUid(),
@@ -936,59 +1058,122 @@ export async function pingServerHealth(
   if (!token) {
     return {
       ok: false,
-      pingMs: null,
-      revoked: true,
-      error: REVOKED_DEVICE_ERROR,
+      result: {
+        ok: false,
+        pingMs: null,
+        isNetworkOrTimeout: false,
+        revoked: true,
+        error: REVOKED_DEVICE_ERROR,
+      },
     };
   }
-
   const headers = await buildRequestHeaders({
     Accept: 'application/json',
     Authorization: `Bearer ${token}`,
     'X-Device-UID': deviceUid,
   });
-  const primary = await attemptAuthHealthPing(baseUrl, headers, timeoutMs);
-  if (primary.ok) {
+  return { ok: true, headers };
+}
+
+function mapAttemptToHealthResult(
+  attempt: AuthPingAttempt,
+  usedFallback: boolean
+): ServerHealthPingResult {
+  if (attempt.ok) {
     return {
       ok: true,
-      pingMs: primary.pingMs,
-      usedFallback: false,
-      serverId: primary.serverId,
-      serverVersion: primary.serverVersion,
-      apiVersion: primary.apiVersion,
-      deviceName: primary.deviceName,
+      pingMs: attempt.pingMs,
+      usedFallback,
+      serverId: attempt.serverId,
+      serverVersion: attempt.serverVersion,
+      apiVersion: attempt.apiVersion,
+      deviceName: attempt.deviceName,
     };
   }
-
-  if (primary.isNetworkOrTimeout) {
-    const fallbackBase = fallbackServerUrl ? normalizeServerUrl(fallbackServerUrl) : null;
-    if (fallbackBase && fallbackBase !== baseUrl) {
-      const fallback = await attemptAuthHealthPing(fallbackBase, headers, timeoutMs);
-      if (fallback.ok) {
-        return {
-          ok: true,
-          pingMs: fallback.pingMs,
-          usedFallback: true,
-          serverId: fallback.serverId,
-          serverVersion: fallback.serverVersion,
-          apiVersion: fallback.apiVersion,
-          deviceName: fallback.deviceName,
-        };
-      }
-      return {
-        ok: false,
-        pingMs: null,
-        usedFallback: true,
-        revoked: fallback.revoked,
-        error: fallback.error,
-      };
-    }
-  }
-
   return {
     ok: false,
     pingMs: null,
-    revoked: primary.revoked,
-    error: primary.error,
+    usedFallback,
+    isNetworkOrTimeout: attempt.isNetworkOrTimeout,
+    revoked: attempt.revoked,
+    error: attempt.error,
   };
+}
+
+export async function pingServerHealth(
+  serverUrl: string,
+  fallbackServerUrl?: string,
+  timeoutMs = 4000
+): Promise<ServerHealthPingResult> {
+  const resolved = resolveActiveServerEndpoint(serverUrl, fallbackServerUrl);
+  if (!resolved) {
+    return {
+      ok: false,
+      pingMs: null,
+      isNetworkOrTimeout: false,
+      error: UNCONFIGURED_URL_ERROR,
+    };
+  }
+
+  const prep = await prepareHealthPingHeaders();
+  if (!prep.ok) {
+    return prep.result;
+  }
+
+  const first = await attemptAuthHealthPing(resolved.activeUrl, prep.headers, timeoutMs);
+  if (first.ok) {
+    markServerEndpointReachable(serverUrl, fallbackServerUrl, resolved.activeUrl);
+    return mapAttemptToHealthResult(first, resolved.usingFallback);
+  }
+
+  if (first.isNetworkOrTimeout && resolved.secondaryUrl) {
+    const second = await attemptAuthHealthPing(
+      resolved.secondaryUrl,
+      prep.headers,
+      timeoutMs
+    );
+    const secondIsFallback = resolved.secondaryUrl === resolved.fallbackUrl;
+    if (second.ok) {
+      markServerEndpointReachable(
+        serverUrl,
+        fallbackServerUrl,
+        resolved.secondaryUrl
+      );
+      return mapAttemptToHealthResult(second, secondIsFallback);
+    }
+    return mapAttemptToHealthResult(second, secondIsFallback);
+  }
+
+  return mapAttemptToHealthResult(first, resolved.usingFallback);
+}
+
+/**
+ * Directly probes the primary server URL without modifying fallback state unless
+ * the primary server responds cleanly, so callers can switch back to LAN seamlessly.
+ */
+export async function probePrimaryServerHealth(
+  serverUrl: string,
+  fallbackServerUrl?: string,
+  timeoutMs = 2500
+): Promise<ServerHealthPingResult> {
+  const primaryUrl = normalizeServerUrl(serverUrl);
+  if (!primaryUrl) {
+    return {
+      ok: false,
+      pingMs: null,
+      isNetworkOrTimeout: false,
+      error: UNCONFIGURED_URL_ERROR,
+    };
+  }
+
+  const prep = await prepareHealthPingHeaders();
+  if (!prep.ok) {
+    return prep.result;
+  }
+
+  const attempt = await attemptAuthHealthPing(primaryUrl, prep.headers, timeoutMs);
+  if (attempt.ok) {
+    markServerEndpointReachable(serverUrl, fallbackServerUrl, primaryUrl);
+  }
+  return mapAttemptToHealthResult(attempt, false);
 }

@@ -25,9 +25,12 @@ import {
   getDeviceMe,
   getDeviceToken,
   isAuthRevokedStatus,
+  isFallbackEndpointPreferred,
   normalizeServerUrl,
   pairDevice,
   pingServerHealth,
+  probePrimaryServerHealth,
+  resetPreferredServerEndpoint,
   REVOKED_DEVICE_ERROR,
   rotateDeviceToken,
   setCustomHeaders,
@@ -176,6 +179,11 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const uploadSuccessSeqRef = useRef(uploadSuccessSeq);
   const healthEpochRef = useRef(0);
   const triggerHealthPollRef = useRef<(() => void) | null>(null);
+  const isSyncingRef = useRef(syncScheduler.getIsSyncing());
+  const lastNetStateRef = useRef<{
+    isConnected?: boolean;
+    type?: Network.NetworkStateType;
+  }>({});
 
   const registerHealthMonitor = useCallback((source: 'camera' | 'settings') => {
     setHealthObserverCounts((prev) => ({
@@ -191,6 +199,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, []);
 
   const refreshAll = useCallback(async () => {
+    isSyncingRef.current = syncScheduler.getIsSyncing();
     const [nextSettings, nextCustomHeaders, nextSyncStats, nextCached] = await Promise.all([
       getSettings(),
       getCustomHeaders(),
@@ -200,6 +209,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const nextStorage = getStorageStats();
     const nextUploadSeq = syncScheduler.getUploadSuccessSeq();
     const nextFailureSeq = syncScheduler.getUploadFailureSeq();
+    isSyncingRef.current = syncScheduler.getIsSyncing();
     if (!isMountedRef.current) return;
     const hadNewSessionUpload = nextUploadSeq > uploadSuccessSeqRef.current;
     uploadSuccessSeqRef.current = nextUploadSeq;
@@ -277,7 +287,23 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       }
     })();
 
+    void Network.getNetworkStateAsync()
+      .then((netState) => {
+        if (!active) return;
+        const prev = lastNetStateRef.current;
+        if (prev.isConnected === undefined && prev.type === undefined) {
+          lastNetStateRef.current = {
+            isConnected: netState.isConnected,
+            type: netState.type,
+          };
+        }
+      })
+      .catch(() => {
+        // Ignore initial network state read errors
+      });
+
     const unsubscribeSync = syncScheduler.subscribe(() => {
+      isSyncingRef.current = syncScheduler.getIsSyncing();
       void refreshAll();
     });
 
@@ -286,6 +312,23 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       syncScheduler.setAppForeground(nowActive);
       setIsAppActive(nowActive);
       if (nowActive) {
+        void Network.getNetworkStateAsync()
+          .then((netState) => {
+            const prev = lastNetStateRef.current;
+            if (
+              netState.isConnected !== prev.isConnected ||
+              netState.type !== prev.type
+            ) {
+              lastNetStateRef.current = {
+                isConnected: netState.isConnected,
+                type: netState.type,
+              };
+              resetPreferredServerEndpoint();
+            }
+          })
+          .catch(() => {
+            // Ignore foreground network check errors
+          });
         void pruneExpiredVerifiedPhotos()
           .then(() => refreshAll())
           .then(() => syncScheduler.enqueueSync());
@@ -293,6 +336,17 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     });
 
     const networkSub = Network.addNetworkStateListener((netState) => {
+      const prev = lastNetStateRef.current;
+      const networkChanged =
+        netState.isConnected !== prev.isConnected || netState.type !== prev.type;
+      lastNetStateRef.current = {
+        isConnected: netState.isConnected,
+        type: netState.type,
+      };
+      if (networkChanged) {
+        resetPreferredServerEndpoint();
+      }
+
       if (netState.isConnected === false) {
         healthEpochRef.current += 1;
         syncScheduler.cancelRetries();
@@ -302,14 +356,14 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         if (isMountedRef.current) {
           setServerPingMs(null);
           setIsServerLive(false);
-          setSettings((prev) =>
-            prev.isPaired
+          setSettings((prevSettings) =>
+            prevSettings.isPaired
               ? {
-                  ...prev,
+                  ...prevSettings,
                   lastConnectionStatus: 'Not Connected',
                   lastConnectionError: message,
                 }
-              : prev
+              : prevSettings
           );
         }
         void getSettings().then((current) => {
@@ -347,6 +401,9 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const updateAppSettings = useCallback(
     async (partial: Partial<AppSettings>) => {
+      if (partial.serverUrl !== undefined || partial.fallbackServerUrl !== undefined) {
+        resetPreferredServerEndpoint();
+      }
       const updated = await updateSettings(partial);
       setSettings(updated);
       if (partial.cacheRetentionMinutes !== undefined) {
@@ -371,6 +428,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const saveServerUrl = useCallback(
     async (rawServerUrl: string) => {
+      resetPreferredServerEndpoint();
       const trimmed = rawServerUrl.trim().replace(/\/+$/, '');
       const current = await getSettings();
       const previousNormalized = normalizeServerUrl(current.serverUrl);
@@ -658,6 +716,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const disconnectServer = useCallback(async (): Promise<void> => {
     healthEpochRef.current += 1;
+    resetPreferredServerEndpoint();
     syncScheduler.cancelRetries();
     connectionStatusRef.current = 'Not Connected';
     connectionErrorRef.current = null;
@@ -818,7 +877,12 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const activeHealthObserverCount =
     healthObserverCounts.camera + healthObserverCounts.settings;
-  const healthPollIntervalMs = 1500;
+  const PRIMARY_HEALTH_POLL_INTERVAL_MS = 2500;
+  const FALLBACK_HEALTH_POLL_INTERVAL_MS = 4000;
+  const HEALTH_PING_TIMEOUT_MS = 4000;
+  const PRIMARY_REPROBE_INTERVAL_MS = 60_000;
+  const PRIMARY_REPROBE_TIMEOUT_MS = 2500;
+  const MAX_CONSECUTIVE_HEALTH_FAILURES = 2;
 
   useEffect(() => {
     const primaryUrl = normalizeServerUrl(settings.serverUrl);
@@ -837,43 +901,134 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     let cancelled = false;
     let timerId: ReturnType<typeof setTimeout> | null = null;
     let pollInFlight = false;
+    let repollRequested = false;
     let attemptedDirtyNameSync = false;
+    let consecutiveNetworkFailures = 0;
+    let lastUsedFallback = isFallbackEndpointPreferred(
+      settings.serverUrl,
+      settings.fallbackServerUrl
+    );
+    let lastPrimaryProbeAt = lastUsedFallback ? Date.now() : 0;
 
     const scheduleNextPoll = () => {
       if (cancelled) return;
       if (timerId) {
         clearTimeout(timerId);
       }
+      const nextIntervalMs = lastUsedFallback
+        ? FALLBACK_HEALTH_POLL_INTERVAL_MS
+        : PRIMARY_HEALTH_POLL_INTERVAL_MS;
       timerId = setTimeout(() => {
         timerId = null;
         void runHealthPoll();
-      }, healthPollIntervalMs);
+      }, nextIntervalMs);
     };
 
     const runHealthPoll = async () => {
-      if (cancelled || pollInFlight) return;
+      if (cancelled) return;
+      if (pollInFlight) {
+        repollRequested = true;
+        return;
+      }
       pollInFlight = true;
+      repollRequested = false;
       if (timerId) {
         clearTimeout(timerId);
         timerId = null;
       }
       const epoch = healthEpochRef.current;
+      const syncingAtStart = syncScheduler.getIsSyncing();
+      isSyncingRef.current = syncingAtStart;
+      let stopPolling = false;
 
       try {
-        const result = await pingServerHealth(
+        let result = await pingServerHealth(
           settings.serverUrl,
           settings.fallbackServerUrl,
-          1800
+          HEALTH_PING_TIMEOUT_MS
         );
         if (
           cancelled ||
           !isMountedRef.current ||
           epoch !== healthEpochRef.current
         ) {
+          stopPolling = true;
           return;
         }
 
+        const isUploadingNow = syncingAtStart || syncScheduler.getIsSyncing();
+        isSyncingRef.current = isUploadingNow;
+
+        if (result.ok && result.usedFallback) {
+          lastUsedFallback = true;
+          if (lastPrimaryProbeAt === 0) {
+            lastPrimaryProbeAt = Date.now();
+          } else if (
+            !isUploadingNow &&
+            Date.now() - lastPrimaryProbeAt >= PRIMARY_REPROBE_INTERVAL_MS
+          ) {
+            let currentNetType = lastNetStateRef.current.type;
+            let currentConnected = lastNetStateRef.current.isConnected;
+            if (currentNetType === undefined) {
+              try {
+                const netState = await Network.getNetworkStateAsync();
+                if (
+                  cancelled ||
+                  !isMountedRef.current ||
+                  epoch !== healthEpochRef.current
+                ) {
+                  stopPolling = true;
+                  return;
+                }
+                lastNetStateRef.current = {
+                  isConnected: netState.isConnected,
+                  type: netState.type,
+                };
+                currentNetType = netState.type;
+                currentConnected = netState.isConnected;
+              } catch {
+                // Ignore network lookup errors and skip primary reprobe this cycle
+              }
+            }
+
+            if (
+              currentConnected !== false &&
+              currentNetType === Network.NetworkStateType.WIFI
+            ) {
+              lastPrimaryProbeAt = Date.now();
+              const primaryProbe = await probePrimaryServerHealth(
+                settings.serverUrl,
+                settings.fallbackServerUrl,
+                PRIMARY_REPROBE_TIMEOUT_MS
+              );
+              if (
+                cancelled ||
+                !isMountedRef.current ||
+                epoch !== healthEpochRef.current
+              ) {
+                stopPolling = true;
+                return;
+              }
+              if (primaryProbe.revoked) {
+                stopPolling = true;
+                await applyRevokedState(primaryProbe.error);
+                return;
+              }
+              if (primaryProbe.ok) {
+                result = primaryProbe;
+                lastUsedFallback = false;
+                lastPrimaryProbeAt = 0;
+              }
+            }
+          }
+        }
+
         if (result.ok) {
+          consecutiveNetworkFailures = 0;
+          if (!result.usedFallback) {
+            lastUsedFallback = false;
+            lastPrimaryProbeAt = 0;
+          }
           setIsServerLive(true);
           setServerPingMs(result.pingMs);
 
@@ -891,6 +1046,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               !isMountedRef.current ||
               epoch !== healthEpochRef.current
             ) {
+              stopPolling = true;
               return;
             }
             if (renameRes.ok) {
@@ -900,6 +1056,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               deviceNameDirtyRef.current = false;
               clearedDirty = true;
             } else if (isAuthRevokedStatus(renameRes.status, renameRes.code)) {
+              stopPolling = true;
               await applyRevokedState(renameRes.error);
               return;
             }
@@ -957,34 +1114,41 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             }
           }
         } else if (result.revoked) {
+          stopPolling = true;
           await applyRevokedState(result.error);
           return;
         } else {
-          attemptedDirtyNameSync = false;
-          setIsServerLive(false);
-          setServerPingMs(null);
-          const nextError =
-            result.error || "Can't reach the server. Check your connection.";
-          if (
-            connectionStatusRef.current !== 'Not Connected' ||
-            connectionErrorRef.current !== nextError
-          ) {
-            connectionStatusRef.current = 'Not Connected';
-            connectionErrorRef.current = nextError;
-            await updateSettings({
-              lastConnectionStatus: 'Not Connected',
-              lastConnectionError: nextError,
-            });
-            if (
-              !cancelled &&
-              isMountedRef.current &&
-              epoch === healthEpochRef.current
-            ) {
-              setSettings((prev) => ({
-                ...prev,
-                lastConnectionStatus: 'Not Connected',
-                lastConnectionError: nextError,
-              }));
+          const isNetworkOrTimeout = result.isNetworkOrTimeout !== false;
+          if (!(isUploadingNow && isNetworkOrTimeout)) {
+            consecutiveNetworkFailures += 1;
+            if (consecutiveNetworkFailures >= MAX_CONSECUTIVE_HEALTH_FAILURES) {
+              attemptedDirtyNameSync = false;
+              setIsServerLive(false);
+              setServerPingMs(null);
+              const nextError =
+                result.error || "Can't reach the server. Check your connection.";
+              if (
+                connectionStatusRef.current !== 'Not Connected' ||
+                connectionErrorRef.current !== nextError
+              ) {
+                connectionStatusRef.current = 'Not Connected';
+                connectionErrorRef.current = nextError;
+                await updateSettings({
+                  lastConnectionStatus: 'Not Connected',
+                  lastConnectionError: nextError,
+                });
+                if (
+                  !cancelled &&
+                  isMountedRef.current &&
+                  epoch === healthEpochRef.current
+                ) {
+                  setSettings((prev) => ({
+                    ...prev,
+                    lastConnectionStatus: 'Not Connected',
+                    lastConnectionError: nextError,
+                  }));
+                }
+              }
             }
           }
         }
@@ -992,13 +1156,28 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         pollInFlight = false;
       }
 
-      if (!cancelled && epoch === healthEpochRef.current) {
-        scheduleNextPoll();
+      if (stopPolling || cancelled || epoch !== healthEpochRef.current) {
+        repollRequested = false;
+        return;
       }
+      if (repollRequested) {
+        repollRequested = false;
+        void runHealthPoll();
+        return;
+      }
+      scheduleNextPoll();
     };
 
     triggerHealthPollRef.current = () => {
       if (cancelled) return;
+      consecutiveNetworkFailures = 0;
+      lastUsedFallback = isFallbackEndpointPreferred(
+        settings.serverUrl,
+        settings.fallbackServerUrl
+      );
+      if (!lastUsedFallback) {
+        lastPrimaryProbeAt = 0;
+      }
       if (timerId) {
         clearTimeout(timerId);
         timerId = null;
@@ -1017,7 +1196,6 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, [
     activeHealthObserverCount,
     applyRevokedState,
-    healthPollIntervalMs,
     isAppActive,
     isHydrated,
     settings.fallbackServerUrl,
