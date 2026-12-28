@@ -1,14 +1,15 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { ComponentRef, useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   BackHandler,
-  KeyboardAvoidingView,
+  Keyboard,
   Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { BlurView } from 'expo-blur';
@@ -18,6 +19,14 @@ import {
   useCameraPermissions,
 } from 'expo-camera';
 import { Ionicons } from '@expo/vector-icons';
+import Animated, {
+  cancelAnimation,
+  Easing,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from 'react-native-reanimated';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   normalizeServerUrl,
   probeReachableServerUrl,
@@ -51,6 +60,8 @@ interface ParsedPairingQR {
 }
 
 const QR_BARCODE_SETTINGS = { barcodeTypes: ['qr'] as ['qr'] };
+const KEYBOARD_SHIFT_DURATION_MS = 240;
+const KEYBOARD_SHIFT_EASING = Easing.bezier(0.22, 1, 0.36, 1);
 
 function formatPairingCode(nextText: string, prevText: string): string {
   const cleaned = nextText
@@ -141,6 +152,8 @@ export const PairServerModal: React.FC<PairServerModalProps> = ({
   onSubmit,
 }) => {
   const theme = getTheme(themeMode);
+  const insets = useSafeAreaInsets();
+  const { height: windowHeight } = useWindowDimensions();
   const [permission, requestPermission] = useCameraPermissions();
   const [mode, setMode] = useState<'form' | 'scanner'>('form');
   const [serverUrl, setServerUrl] = useState(initialServerUrl);
@@ -148,18 +161,45 @@ export const PairServerModal: React.FC<PairServerModalProps> = ({
   const [deviceName, setDeviceName] = useState(initialDeviceName);
   const [isConnectingQr, setIsConnectingQr] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [overlayBounds, setOverlayBounds] = useState({ screenY: 0, height: 0 });
+  const [cardHeight, setCardHeight] = useState(0);
+  const [keyboardState, setKeyboardState] = useState<{
+    screenY: number;
+    height: number;
+  } | null>(null);
 
+  const overlayRef = useRef<ComponentRef<typeof View> | null>(null);
+  const codeInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
+  const deviceNameInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
   const scanLockRef = useRef(false);
   const isVisibleRef = useRef(visible);
   isVisibleRef.current = visible;
 
   const isBusy = isSubmitting || isConnectingQr;
 
+  const measureOverlayBounds = useCallback(() => {
+    overlayRef.current?.measureInWindow((_x, y, _w, h) => {
+      if (h > 0) {
+        setOverlayBounds((prev) =>
+          prev.screenY === y && prev.height === h
+            ? prev
+            : { screenY: y, height: h }
+        );
+      }
+    });
+  }, []);
+
+  const handleCardLayout = useCallback((nextHeight: number) => {
+    if (nextHeight <= 0) return;
+    setCardHeight((prev) => (Math.abs(prev - nextHeight) > 1 ? nextHeight : prev));
+  }, []);
+
   useEffect(() => {
     if (!visible) {
       scanLockRef.current = false;
       setMode('form');
       setIsConnectingQr(false);
+      setKeyboardState(null);
       return;
     }
     scanLockRef.current = false;
@@ -169,18 +209,93 @@ export const PairServerModal: React.FC<PairServerModalProps> = ({
     setPairingCode('');
     setDeviceName(initialDeviceName);
     setErrorMessage(null);
+    setKeyboardState(null);
   }, [initialDeviceName, initialServerUrl, visible]);
+
+  useEffect(() => {
+    if (!visible) return;
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+
+    const showSub = Keyboard.addListener(showEvent, (event) => {
+      measureOverlayBounds();
+      setKeyboardState({
+        screenY: event.endCoordinates.screenY,
+        height: event.endCoordinates.height,
+      });
+    });
+    const hideSub = Keyboard.addListener(hideEvent, () => {
+      setKeyboardState(null);
+    });
+
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, [measureOverlayBounds, visible]);
 
   useEffect(() => {
     if (!visible) return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
       if (!isBusy) {
+        Keyboard.dismiss();
         onClose();
       }
       return true;
     });
     return () => sub.remove();
   }, [isBusy, onClose, visible]);
+
+  const topInset = insets.top + spacing.gutterSm;
+  const bottomInset = insets.bottom + spacing.gutterLg;
+  const overlayHeight = overlayBounds.height > 0 ? overlayBounds.height : windowHeight;
+  const closedViewportHeight = Math.max(0, overlayHeight - topInset - bottomInset);
+  const keyboardLocalTopY = keyboardState
+    ? keyboardState.screenY - overlayBounds.screenY
+    : 0;
+  const keyboardOverlap = keyboardState
+    ? overlayBounds.height > 0
+      ? Math.max(0, overlayBounds.height - keyboardLocalTopY)
+      : keyboardState.height
+    : 0;
+  const effectiveCardHeight = cardHeight > 0 ? cardHeight : 418;
+  const openBottomY = keyboardState
+    ? Math.min(
+        overlayHeight - bottomInset,
+        overlayHeight - keyboardOverlap - spacing.gutterSm
+      )
+    : overlayHeight - bottomInset;
+  const openViewportHeight = Math.max(0, openBottomY - topInset);
+  const closedCardTop =
+    topInset + Math.max(0, (closedViewportHeight - effectiveCardHeight) / 2);
+  const openCardTop =
+    topInset + Math.max(0, (openViewportHeight - effectiveCardHeight) / 2);
+  const targetShiftY =
+    keyboardState && keyboardOverlap > 0
+      ? Math.min(0, openCardTop - closedCardTop)
+      : 0;
+  const needsScroll =
+    keyboardState !== null
+      ? effectiveCardHeight > openViewportHeight
+      : effectiveCardHeight > closedViewportHeight;
+
+  const cardTranslateY = useSharedValue(0);
+
+  useEffect(() => {
+    if (!visible) {
+      cancelAnimation(cardTranslateY);
+      cardTranslateY.value = 0;
+      return;
+    }
+    cardTranslateY.value = withTiming(targetShiftY, {
+      duration: KEYBOARD_SHIFT_DURATION_MS,
+      easing: KEYBOARD_SHIFT_EASING,
+    });
+  }, [cardTranslateY, targetShiftY, visible]);
+
+  const cardShiftAnimatedStyle = useAnimatedStyle(() => ({
+    transform: [{ translateY: cardTranslateY.value }],
+  }));
 
   if (!visible) {
     return null;
@@ -192,6 +307,7 @@ export const PairServerModal: React.FC<PairServerModalProps> = ({
 
   const handleOpenQrScanner = async () => {
     if (isBusy) return;
+    Keyboard.dismiss();
     setErrorMessage(null);
 
     if (!permission?.granted) {
@@ -261,11 +377,17 @@ export const PairServerModal: React.FC<PairServerModalProps> = ({
     }
   };
 
+  const handleClose = () => {
+    Keyboard.dismiss();
+    onClose();
+  };
+
   const handleConnect = async () => {
+    Keyboard.dismiss();
     setErrorMessage(null);
     const result = await onSubmit(serverUrl, pairingCode, deviceName);
     if (result.ok) {
-      onClose();
+      handleClose();
     } else {
       setErrorMessage(
         result.error || "Couldn't pair with the server. Check your details and try again."
@@ -277,7 +399,11 @@ export const PairServerModal: React.FC<PairServerModalProps> = ({
     visible && mode === 'scanner' && Boolean(permission?.granted) && !isBusy;
 
   return (
-    <View style={[StyleSheet.absoluteFill, styles.overlayRoot]}>
+    <View
+      ref={overlayRef}
+      onLayout={measureOverlayBounds}
+      style={[StyleSheet.absoluteFill, styles.overlayRoot]}
+    >
       <BlurView
         blurTarget={blurTarget}
         blurMethod="dimezisBlurView"
@@ -290,7 +416,7 @@ export const PairServerModal: React.FC<PairServerModalProps> = ({
         accessibilityRole="button"
         accessibilityLabel="Close pairing dialog"
         onPress={() => {
-          if (!isBusy) onClose();
+          if (!isBusy) handleClose();
         }}
         style={[
           StyleSheet.absoluteFill,
@@ -303,118 +429,131 @@ export const PairServerModal: React.FC<PairServerModalProps> = ({
         ]}
       />
 
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-        style={styles.keyboardAvoid}
+      <View
         pointerEvents="box-none"
+        style={[
+          styles.modalViewport,
+          { paddingTop: topInset, paddingBottom: bottomInset },
+        ]}
       >
         <ScrollView
-          contentContainerStyle={styles.scrollContainer}
+          style={styles.scrollView}
+          contentContainerStyle={[
+            styles.scrollContainer,
+            needsScroll && keyboardOverlap > 0
+              ? { paddingBottom: keyboardOverlap }
+              : null,
+          ]}
+          scrollEnabled={needsScroll}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
           bounces={false}
         >
-          <GlassCard
-            themeMode={themeMode}
-            blurTarget={blurTarget}
-            variant="modal"
-            borderRadius={radii.md}
-            style={styles.modalCard}
-            contentStyle={styles.modalContent}
+          <Animated.View
+            onLayout={(event) => {
+              handleCardLayout(event.nativeEvent.layout.height);
+            }}
+            style={[styles.cardLiftWrap, cardShiftAnimatedStyle]}
           >
-            {/* Header */}
-            <View style={styles.headerRow}>
-              <View style={styles.titleBlock}>
-                <View style={styles.titleRow}>
-                  <Ionicons name="link-outline" size={20} color={brandColors.syncSage} />
-                  <Text style={[typography.titleLg, { color: theme.onSurface }]}>
-                    Pair Server
+            <GlassCard
+              themeMode={themeMode}
+              blurTarget={blurTarget}
+              variant="modal"
+              borderRadius={radii.md}
+              style={styles.modalCard}
+              contentStyle={styles.modalContent}
+            >
+              {/* Header */}
+              <View style={styles.headerRow}>
+                <View style={styles.titleBlock}>
+                  <View style={styles.titleRow}>
+                    <Ionicons name="link-outline" size={20} color={brandColors.syncSage} />
+                    <Text style={[typography.titleLg, { color: theme.onSurface }]}>
+                      Pair Server
+                    </Text>
+                  </View>
+                  <Text style={[typography.bodySm, { color: theme.onSurfaceVariant, marginTop: 4 }]}>
+                    {mode === 'scanner'
+                      ? 'Scan the QR code shown in your server terminal.'
+                      : 'Pair this device with your Click server.'}
                   </Text>
                 </View>
-                <Text style={[typography.bodySm, { color: theme.onSurfaceVariant, marginTop: 4 }]}>
-                  {mode === 'scanner'
-                    ? 'Scan the QR code shown in your server terminal.'
-                    : 'Pair this device with your Click server.'}
-                </Text>
-              </View>
 
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Close"
-                disabled={isBusy}
-                onPress={onClose}
-                hitSlop={10}
-                style={({ pressed }) => [styles.closeBtn, pressed && { opacity: 0.65 }]}
-              >
-                <Ionicons name="close" size={20} color={theme.onSurfaceVariant} />
-              </Pressable>
-            </View>
-
-            {mode === 'scanner' ? (
-              <View style={styles.scannerSection}>
-                <View
-                  style={[
-                    styles.scannerFrame,
-                    {
-                      borderColor: theme.specularBorder,
-                      backgroundColor: brandColors.obsidian,
-                    },
-                  ]}
-                >
-                  {showCameraView && (
-                    <CameraView
-                      facing="back"
-                      barcodeScannerSettings={QR_BARCODE_SETTINGS}
-                      onBarcodeScanned={(event) => {
-                        void handleBarcodeScanned(event);
-                      }}
-                      style={StyleSheet.absoluteFill}
-                    />
-                  )}
-                  <View pointerEvents="none" style={styles.cornerOverlay}>
-                    <View style={[styles.cornerGuide, styles.cornerTopLeft]} />
-                    <View style={[styles.cornerGuide, styles.cornerTopRight]} />
-                    <View style={[styles.cornerGuide, styles.cornerBottomLeft]} />
-                    <View style={[styles.cornerGuide, styles.cornerBottomRight]} />
-                  </View>
-                </View>
-
-                <Text
-                  style={[
-                    typography.bodySm,
-                    { color: theme.onSurfaceVariant, textAlign: 'center' },
-                  ]}
-                >
-                  Point at the QR code in your Click server terminal
-                </Text>
-
-                <GlassButton
-                  themeMode={themeMode}
-                  blurTarget={blurTarget}
-                  variant="default"
-                  title="Back to Manual"
-                  leftIcon={
-                    <Ionicons name="create-outline" size={16} color={theme.onSurface} />
-                  }
-                  onPress={handleBackToManual}
-                />
-              </View>
-            ) : (
-              <>
-                <GlassButton
-                  themeMode={themeMode}
-                  blurTarget={blurTarget}
-                  variant="default"
-                  title="Pair with QR"
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Close"
                   disabled={isBusy}
-                  leftIcon={
-                    <Ionicons name="qr-code-outline" size={17} color={theme.onSurface} />
-                  }
-                  onPress={() => {
-                    void handleOpenQrScanner();
-                  }}
-                  style={styles.qrTriggerBtn}
-                />
+                  onPress={handleClose}
+                  hitSlop={10}
+                  style={({ pressed }) => [styles.closeBtn, pressed && { opacity: 0.65 }]}
+                >
+                  <Ionicons name="close" size={20} color={theme.onSurfaceVariant} />
+                </Pressable>
+              </View>
+
+              {mode === 'scanner' ? (
+                <View style={styles.scannerSection}>
+                  <View
+                    style={[
+                      styles.scannerFrame,
+                      {
+                        borderColor: theme.specularBorder,
+                        backgroundColor: brandColors.obsidian,
+                      },
+                    ]}
+                  >
+                    {showCameraView && (
+                      <CameraView
+                        facing="back"
+                        barcodeScannerSettings={QR_BARCODE_SETTINGS}
+                        onBarcodeScanned={(event) => {
+                          void handleBarcodeScanned(event);
+                        }}
+                        style={StyleSheet.absoluteFill}
+                      />
+                    )}
+                    <View pointerEvents="none" style={styles.cornerOverlay}>
+                      <View style={[styles.cornerGuide, styles.cornerTopLeft]} />
+                      <View style={[styles.cornerGuide, styles.cornerTopRight]} />
+                      <View style={[styles.cornerGuide, styles.cornerBottomLeft]} />
+                      <View style={[styles.cornerGuide, styles.cornerBottomRight]} />
+                    </View>
+                  </View>
+
+                  <Text
+                    style={[
+                      typography.bodySm,
+                      { color: theme.onSurfaceVariant, textAlign: 'center' },
+                    ]}
+                  >
+                    Point at the QR code in your Click server terminal
+                  </Text>
+
+                  <GlassButton
+                    themeMode={themeMode}
+                    variant="default"
+                    title="Back to Manual"
+                    leftIcon={
+                      <Ionicons name="create-outline" size={16} color={theme.onSurface} />
+                    }
+                    onPress={handleBackToManual}
+                  />
+                </View>
+              ) : (
+                <>
+                  <GlassButton
+                    themeMode={themeMode}
+                    variant="default"
+                    title="Pair with QR"
+                    disabled={isBusy}
+                    leftIcon={
+                      <Ionicons name="qr-code-outline" size={17} color={theme.onSurface} />
+                    }
+                    onPress={() => {
+                      void handleOpenQrScanner();
+                    }}
+                    style={styles.qrTriggerBtn}
+                  />
 
                 {/* Form Fields */}
                 <View style={styles.fields}>
@@ -430,6 +569,9 @@ export const PairServerModal: React.FC<PairServerModalProps> = ({
                       autoCapitalize="none"
                       autoCorrect={false}
                       keyboardType="url"
+                      returnKeyType="next"
+                      submitBehavior="submit"
+                      onSubmitEditing={() => codeInputRef.current?.focus()}
                       editable={!isBusy}
                       style={[
                         typography.monoSm,
@@ -447,12 +589,16 @@ export const PairServerModal: React.FC<PairServerModalProps> = ({
                       One-time Pairing Code
                     </Text>
                     <TextInput
+                      ref={codeInputRef}
                       value={pairingCode}
                       onChangeText={handlePairingCodeChange}
                       placeholder="XXXX-XXXX"
                       placeholderTextColor={theme.outline}
                       autoCapitalize="characters"
                       autoCorrect={false}
+                      returnKeyType="next"
+                      submitBehavior="submit"
+                      onSubmitEditing={() => deviceNameInputRef.current?.focus()}
                       editable={!isBusy}
                       style={[
                         typography.monoSm,
@@ -470,11 +616,18 @@ export const PairServerModal: React.FC<PairServerModalProps> = ({
                       Device Name
                     </Text>
                     <TextInput
+                      ref={deviceNameInputRef}
                       value={deviceName}
                       onChangeText={setDeviceName}
                       placeholder="Android Device"
                       placeholderTextColor={theme.outline}
                       autoCapitalize="words"
+                      returnKeyType="done"
+                      onSubmitEditing={() => {
+                        if (!isBusy) {
+                          void handleConnect();
+                        }
+                      }}
                       editable={!isBusy}
                       style={[
                         typography.bodyMd,
@@ -538,16 +691,14 @@ export const PairServerModal: React.FC<PairServerModalProps> = ({
                 <View style={styles.actionsRow}>
                   <GlassButton
                     themeMode={themeMode}
-                    blurTarget={blurTarget}
                     variant="default"
                     title="Cancel"
                     disabled={isBusy}
-                    onPress={onClose}
+                    onPress={handleClose}
                     style={styles.actionButton}
                   />
                   <GlassButton
                     themeMode={themeMode}
-                    blurTarget={blurTarget}
                     variant="primary"
                     title={isConnectingQr ? 'Connecting...' : 'Pair'}
                     loading={isBusy}
@@ -559,9 +710,10 @@ export const PairServerModal: React.FC<PairServerModalProps> = ({
                 </View>
               </>
             )}
-          </GlassCard>
+            </GlassCard>
+          </Animated.View>
         </ScrollView>
-      </KeyboardAvoidingView>
+      </View>
     </View>
   );
 };
@@ -572,22 +724,27 @@ const CORNER_THICKNESS = 2.5;
 const styles = StyleSheet.create({
   overlayRoot: {
     zIndex: 50,
-    justifyContent: 'center',
   },
-  keyboardAvoid: {
+  modalViewport: {
+    flex: 1,
+  },
+  scrollView: {
     flex: 1,
   },
   scrollContainer: {
     flexGrow: 1,
     justifyContent: 'center',
     paddingHorizontal: spacing.gutterLg,
-    paddingVertical: spacing.gutterXl,
+    paddingVertical: spacing.gutterSm,
+  },
+  cardLiftWrap: {
+    width: '100%',
   },
   modalCard: {
     width: '100%',
   },
   modalContent: {
-    padding: spacing.gutterXl,
+    padding: spacing.gutterLg + 2,
   },
   headerRow: {
     flexDirection: 'row',
@@ -610,7 +767,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   qrTriggerBtn: {
-    marginTop: spacing.gutterLg,
+    marginTop: spacing.gutterMd,
   },
   scannerSection: {
     marginTop: spacing.gutterLg,
@@ -666,8 +823,8 @@ const styles = StyleSheet.create({
     borderBottomRightRadius: 6,
   },
   fields: {
-    marginTop: spacing.gutterLg,
-    gap: spacing.gutterLg,
+    marginTop: spacing.gutterMd + 2,
+    gap: spacing.gutterMd,
   },
   fieldGroup: {
     gap: 4,
@@ -703,12 +860,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.gutterSm,
-    marginTop: spacing.gutterLg,
+    marginTop: spacing.gutterMd + 2,
   },
   actionsRow: {
     flexDirection: 'row',
     gap: spacing.gutterMd,
-    marginTop: spacing.gutterXl,
+    marginTop: spacing.gutterLg + 2,
   },
   actionButton: {
     flex: 1,

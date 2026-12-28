@@ -76,30 +76,66 @@ function sanitizeCustomHeaders(raw: unknown): CustomHeader[] {
   return Array.from(deduped.values()).slice(0, MAX_CUSTOM_HEADERS);
 }
 
-export async function getCustomHeaders(): Promise<CustomHeader[]> {
+const CUSTOM_HEADERS_PARSE_EMPTY: CustomHeader[] = [];
+let cachedCustomHeaders: CustomHeader[] | undefined;
+let customHeadersLoadPromise: Promise<CustomHeader[]> | null = null;
+let customHeadersEpoch = 0;
+
+function parseStoredCustomHeaders(raw: string | null): CustomHeader[] {
+  if (!raw) return CUSTOM_HEADERS_PARSE_EMPTY;
   try {
-    const raw = await SecureStore.getItemAsync(CUSTOM_HEADERS_KEY);
-    if (!raw) return [];
     return sanitizeCustomHeaders(JSON.parse(raw));
   } catch {
-    return [];
+    return CUSTOM_HEADERS_PARSE_EMPTY;
   }
+}
+
+export async function getCustomHeaders(): Promise<CustomHeader[]> {
+  if (cachedCustomHeaders !== undefined) {
+    return cachedCustomHeaders.map((header) => ({ ...header }));
+  }
+  if (!customHeadersLoadPromise) {
+    const loadEpoch = customHeadersEpoch;
+    customHeadersLoadPromise = SecureStore.getItemAsync(CUSTOM_HEADERS_KEY)
+      .then((raw) => {
+        const parsed = parseStoredCustomHeaders(raw);
+        if (customHeadersEpoch === loadEpoch) {
+          cachedCustomHeaders = parsed;
+          return parsed.map((header) => ({ ...header }));
+        }
+        return (cachedCustomHeaders ?? []).map((header) => ({ ...header }));
+      })
+      .catch(() => [])
+      .finally(() => {
+        customHeadersLoadPromise = null;
+      });
+  }
+  return customHeadersLoadPromise;
 }
 
 export async function setCustomHeaders(
   headers: CustomHeader[]
 ): Promise<CustomHeader[]> {
   const sanitized = sanitizeCustomHeaders(headers);
+  customHeadersEpoch += 1;
+  customHeadersLoadPromise = null;
   if (sanitized.length === 0) {
     try {
       await SecureStore.deleteItemAsync(CUSTOM_HEADERS_KEY);
     } catch {
       // Ignore if absent
     }
+    cachedCustomHeaders = [];
     return [];
   }
-  await SecureStore.setItemAsync(CUSTOM_HEADERS_KEY, JSON.stringify(sanitized));
-  return sanitized;
+  try {
+    await SecureStore.setItemAsync(CUSTOM_HEADERS_KEY, JSON.stringify(sanitized));
+    cachedCustomHeaders = sanitized;
+  } catch (err) {
+    cachedCustomHeaders = undefined;
+    throw err;
+  }
+  return sanitized.map((header) => ({ ...header }));
 }
 
 async function buildRequestHeaders(
@@ -118,19 +154,49 @@ async function buildRequestHeaders(
   };
 }
 
+let cachedDeviceToken: string | null | undefined;
+let deviceTokenLoadPromise: Promise<string | null> | null = null;
+let deviceTokenEpoch = 0;
+
 export async function getDeviceToken(): Promise<string | null> {
-  try {
-    return await SecureStore.getItemAsync(DEVICE_TOKEN_KEY);
-  } catch {
-    return null;
+  if (cachedDeviceToken !== undefined) {
+    return cachedDeviceToken;
   }
+  if (!deviceTokenLoadPromise) {
+    const loadEpoch = deviceTokenEpoch;
+    deviceTokenLoadPromise = SecureStore.getItemAsync(DEVICE_TOKEN_KEY)
+      .then((token) => {
+        const normalized = token ?? null;
+        if (deviceTokenEpoch === loadEpoch) {
+          cachedDeviceToken = normalized;
+          return normalized;
+        }
+        return cachedDeviceToken ?? null;
+      })
+      .catch(() => null)
+      .finally(() => {
+        deviceTokenLoadPromise = null;
+      });
+  }
+  return deviceTokenLoadPromise;
 }
 
 export async function setDeviceToken(token: string): Promise<void> {
-  await SecureStore.setItemAsync(DEVICE_TOKEN_KEY, token);
+  deviceTokenEpoch += 1;
+  deviceTokenLoadPromise = null;
+  try {
+    await SecureStore.setItemAsync(DEVICE_TOKEN_KEY, token);
+    cachedDeviceToken = token;
+  } catch (err) {
+    cachedDeviceToken = undefined;
+    throw err;
+  }
 }
 
 export async function clearDeviceToken(): Promise<void> {
+  deviceTokenEpoch += 1;
+  cachedDeviceToken = null;
+  deviceTokenLoadPromise = null;
   try {
     await SecureStore.deleteItemAsync(DEVICE_TOKEN_KEY);
   } catch {
