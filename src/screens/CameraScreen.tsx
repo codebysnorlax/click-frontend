@@ -159,6 +159,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   const [zoom, setZoom] = useState(0);
   const [showZoomDial, setShowZoomDial] = useState(false);
   const [shutterPulse, setShutterPulse] = useState(0);
+  const [cameraRecoveryNonce, setCameraRecoveryNonce] = useState(0);
 
   const zoomRef = useRef(0);
   zoomRef.current = zoom;
@@ -167,6 +168,10 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   const pinchStartZoomRef = useRef(0);
   const zoomHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingMovesRef = useRef<Map<string, Promise<TempCaptureResult>>>(new Map());
+  const cameraSessionIdRef = useRef(0);
+  const mountRetryUsedRef = useRef(false);
+  const mountRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const deviceOrientationRef = useRef<0 | 90 | -90>(0);
 
   const clearZoomHideTimer = useCallback(() => {
     if (zoomHideTimerRef.current) {
@@ -288,7 +293,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
 
   const desiredCameraKey =
     isFocused && isAppActive && rootSize !== null
-      ? `${aspectRatio}-${cameraSize.width}x${cameraSize.height}`
+      ? `${aspectRatio}-${cameraSize.width}x${cameraSize.height}-${cameraRecoveryNonce}`
       : null;
 
   const shouldMountCamera =
@@ -343,6 +348,9 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
       if (timerHandleRef.current) {
         clearTimeout(timerHandleRef.current);
       }
+      if (mountRetryTimerRef.current) {
+        clearTimeout(mountRetryTimerRef.current);
+      }
     };
   }, []);
 
@@ -360,6 +368,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   // mounting a fresh PreviewView sized to the exact new aspect ratio.
   useEffect(() => {
     if (desiredCameraKey === null) {
+      cameraSessionIdRef.current += 1;
       setMountedCameraKey(null);
       setCameraReady(false);
       cancelActiveCountdown();
@@ -371,6 +380,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
     }
 
     if (mountedCameraKey !== null) {
+      cameraSessionIdRef.current += 1;
       setCameraReady(false);
       setMountedCameraKey(null);
       return;
@@ -387,6 +397,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   useFocusEffect(
     useCallback(() => {
       return () => {
+        cameraSessionIdRef.current += 1;
         cancelActiveCountdown();
       };
     }, [cancelActiveCountdown])
@@ -451,18 +462,37 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
       return;
     }
 
+    const sessionId = cameraSessionIdRef.current;
     setCaptureError(null);
     triggerShutterEffects();
 
+    let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
     try {
+      const capturePromise = cameraRef.current.takePictureAsync({
+        quality: 1,
+        skipProcessing: facing === 'back',
+        shutterSound: false,
+      });
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timeoutHandle = setTimeout(() => {
+          reject(new Error('CAPTURE_TIMEOUT'));
+        }, 6000);
+      });
+
       const [sourceRect, photo] = await Promise.all([
         measureViewfinderRect(),
-        cameraRef.current.takePictureAsync({
-          quality: 1,
-          skipProcessing: facing === 'back',
-          shutterSound: false,
-        }),
+        Promise.race([capturePromise, timeoutPromise]),
       ]);
+
+      if (sessionId !== cameraSessionIdRef.current) {
+        if (photo?.uri) {
+          deleteTempFile(photo.uri);
+        }
+        captureLockRef.current = false;
+        setIsCapturing(false);
+        return;
+      }
+
       if (!photo?.uri) {
         captureLockRef.current = false;
         setCaptureError("Couldn't capture the photo. Try again.");
@@ -470,6 +500,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
       }
 
       const captureId = Crypto.randomUUID();
+      const captureRotationDeg = deviceOrientationRef.current;
       const movePromise = moveCaptureToTemp(photo.uri, captureId);
       pendingMovesRef.current.set(captureId, movePromise);
 
@@ -482,11 +513,21 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
         sourceRect,
         photoWidth: photo.width,
         photoHeight: photo.height,
+        captureRotationDeg,
       });
-    } catch {
+    } catch (err) {
       captureLockRef.current = false;
-      setCaptureError("Couldn't capture the photo. Try again.");
+      setIsCapturing(false);
+      if (err instanceof Error && err.message === 'CAPTURE_TIMEOUT') {
+        setCaptureError('Camera took too long to respond. Resetting camera...');
+        setCameraRecoveryNonce((prev) => prev + 1);
+      } else {
+        setCaptureError("Couldn't capture the photo. Try again.");
+      }
     } finally {
+      if (timeoutHandle) {
+        clearTimeout(timeoutHandle);
+      }
       setIsCapturing(false);
       setCountdownRemaining(null);
     }
@@ -673,7 +714,25 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
               zoom={zoom}
               ratio={mapAspectToCameraRatio(aspectRatio)}
               mode="picture"
-              onCameraReady={() => setCameraReady(true)}
+              onCameraReady={() => {
+                mountRetryUsedRef.current = false;
+                setCameraReady(true);
+              }}
+              onMountError={() => {
+                captureLockRef.current = false;
+                setIsCapturing(false);
+                setCameraReady(false);
+                setCaptureError("Camera couldn't start. Retrying...");
+                if (!mountRetryUsedRef.current) {
+                  mountRetryUsedRef.current = true;
+                  if (mountRetryTimerRef.current) {
+                    clearTimeout(mountRetryTimerRef.current);
+                  }
+                  mountRetryTimerRef.current = setTimeout(() => {
+                    setCameraRecoveryNonce((prev) => prev + 1);
+                  }, 250);
+                }
+              }}
             />
           ) : null}
 
@@ -814,6 +873,9 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
             }
             capturePulse={shutterPulse}
             onPressIn={handleShutterPress}
+            onOrientationChange={(angleDeg) => {
+              deviceOrientationRef.current = angleDeg;
+            }}
           />
 
           <GlassButton

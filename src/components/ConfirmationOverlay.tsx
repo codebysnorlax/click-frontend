@@ -42,6 +42,7 @@ export interface PendingCapture extends AcceptedTempCapture {
   photoWidth?: number;
   photoHeight?: number;
   fallbackUri?: string;
+  captureRotationDeg?: 0 | 90 | -90;
 }
 
 interface ConfirmationOverlayProps {
@@ -77,7 +78,10 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
 
   const settledRef = useRef<boolean>(false);
+  const finishDispatchedRef = useRef<boolean>(false);
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const settleFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const loadWatchdogTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const extractedForIdRef = useRef<string | null>(null);
   const liquidStartedForIdRef = useRef<string | null>(null);
   const activeCaptureRef = useRef<PendingCapture | null>(null);
@@ -106,18 +110,46 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
   const pillsTranslateY = useSharedValue(18);
   const liquidTranslateX = useSharedValue(-200);
 
-  const destRect = useMemo<SourceRect>(() => {
-    const usableHeight = Math.max(240, containerHeight - insets.top - insets.bottom);
-    const maxFrameWidth = containerWidth - spacing.pageMargin * 2;
-    const maxFrameHeight = Math.max(
-      140,
-      Math.min(
-        usableHeight * 0.68,
-        usableHeight - spacing.gutterMd * 2 - BUTTON_GAP - BUTTON_HEIGHT
-      )
-    );
+  const virtualRotationDeg: 0 | 90 | -90 =
+    containerWidth < containerHeight &&
+    (capture?.captureRotationDeg === 90 || capture?.captureRotationDeg === -90)
+      ? capture.captureRotationDeg
+      : 0;
+  const isLandscapeLayout = containerWidth > containerHeight || virtualRotationDeg !== 0;
+  const stageWidth = virtualRotationDeg !== 0 ? containerHeight : containerWidth;
+  const stageHeight = virtualRotationDeg !== 0 ? containerWidth : containerHeight;
 
-    const photoRatio =
+  const stageInsets = useMemo(() => {
+    if (virtualRotationDeg === 90) {
+      return {
+        top: insets.right,
+        bottom: insets.left,
+        left: insets.top,
+        right: insets.bottom,
+      };
+    }
+    if (virtualRotationDeg === -90) {
+      return {
+        top: insets.left,
+        bottom: insets.right,
+        left: insets.bottom,
+        right: insets.top,
+      };
+    }
+    return insets;
+  }, [insets, virtualRotationDeg]);
+
+  const horizontalPillWidth = useMemo(
+    () =>
+      Math.min(
+        184,
+        Math.max(140, Math.round((stageWidth - stageInsets.left - stageInsets.right) * 0.25))
+      ),
+    [stageInsets.left, stageInsets.right, stageWidth]
+  );
+
+  const destRect = useMemo<SourceRect>(() => {
+    const rawRatio =
       capture &&
       capture.photoWidth &&
       capture.photoHeight &&
@@ -126,6 +158,63 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
         : capture && capture.sourceRect.height > 0
         ? capture.sourceRect.width / capture.sourceRect.height
         : 3 / 4;
+
+    const photoRatio = isLandscapeLayout
+      ? rawRatio >= 1
+        ? rawRatio
+        : 1 / rawRatio
+      : capture?.captureRotationDeg === 0 &&
+        capture.sourceRect.width <= capture.sourceRect.height &&
+        rawRatio > 1
+      ? 1 / rawRatio
+      : rawRatio;
+
+    if (isLandscapeLayout) {
+      const usableWidth = Math.max(
+        280,
+        stageWidth - stageInsets.left - stageInsets.right - spacing.pageMargin * 2
+      );
+      const usableHeight = Math.max(
+        180,
+        stageHeight - stageInsets.top - stageInsets.bottom - spacing.gutterMd * 2
+      );
+      const maxFrameWidth = Math.max(160, usableWidth - BUTTON_GAP - horizontalPillWidth);
+      const maxFrameHeight = usableHeight;
+
+      let destWidth = maxFrameWidth;
+      let destHeight = destWidth / photoRatio;
+      if (destHeight > maxFrameHeight) {
+        destHeight = maxFrameHeight;
+        destWidth = destHeight * photoRatio;
+      }
+
+      const groupWidth = destWidth + BUTTON_GAP + horizontalPillWidth;
+      const groupLeft =
+        stageInsets.left +
+        spacing.pageMargin +
+        Math.max(0, (usableWidth - groupWidth) / 2);
+      const cardTop =
+        stageInsets.top +
+        spacing.gutterMd +
+        Math.max(0, (usableHeight - destHeight) / 2);
+
+      return {
+        x: groupLeft,
+        y: cardTop,
+        width: destWidth,
+        height: destHeight,
+      };
+    }
+
+    const usableHeight = Math.max(240, stageHeight - stageInsets.top - stageInsets.bottom);
+    const maxFrameWidth = stageWidth - spacing.pageMargin * 2;
+    const maxFrameHeight = Math.max(
+      140,
+      Math.min(
+        usableHeight * 0.68,
+        usableHeight - spacing.gutterMd * 2 - BUTTON_GAP - BUTTON_HEIGHT
+      )
+    );
 
     let destWidth = maxFrameWidth;
     let destHeight = destWidth / photoRatio;
@@ -136,20 +225,24 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
 
     const groupHeight = destHeight + BUTTON_GAP + BUTTON_HEIGHT;
     const groupTop =
-      insets.top + Math.max(spacing.gutterMd, (usableHeight - groupHeight) / 2);
+      stageInsets.top + Math.max(spacing.gutterMd, (usableHeight - groupHeight) / 2);
 
     return {
-      x: (containerWidth - destWidth) / 2,
+      x: (stageWidth - destWidth) / 2,
       y: groupTop,
       width: destWidth,
       height: destHeight,
     };
   }, [
     capture,
-    containerHeight,
-    containerWidth,
-    insets.bottom,
-    insets.top,
+    horizontalPillWidth,
+    isLandscapeLayout,
+    stageHeight,
+    stageInsets.bottom,
+    stageInsets.left,
+    stageInsets.right,
+    stageInsets.top,
+    stageWidth,
   ]);
 
   const initTransforms = useMemo(() => {
@@ -157,15 +250,38 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
       return { scaleX: 1, scaleY: 1, translateX: 0, translateY: 0 };
     }
     const { sourceRect } = capture;
+    const srcCenterX = sourceRect.x + sourceRect.width / 2;
+    const srcCenterY = sourceRect.y + sourceRect.height / 2;
+
+    const px = srcCenterX - containerWidth / 2;
+    const py = srcCenterY - containerHeight / 2;
+    const stageSrcCenterX =
+      stageWidth / 2 +
+      (virtualRotationDeg === 90 ? py : virtualRotationDeg === -90 ? -py : px);
+    const stageSrcCenterY =
+      stageHeight / 2 +
+      (virtualRotationDeg === 90 ? -px : virtualRotationDeg === -90 ? px : py);
+
+    const srcWidthInStage =
+      virtualRotationDeg !== 0 ? sourceRect.height : sourceRect.width;
+    const srcHeightInStage =
+      virtualRotationDeg !== 0 ? sourceRect.width : sourceRect.height;
+
     return {
-      scaleX: destRect.width > 0 ? sourceRect.width / destRect.width : 1,
-      scaleY: destRect.height > 0 ? sourceRect.height / destRect.height : 1,
-      translateX:
-        sourceRect.x + sourceRect.width / 2 - (destRect.x + destRect.width / 2),
-      translateY:
-        sourceRect.y + sourceRect.height / 2 - (destRect.y + destRect.height / 2),
+      scaleX: destRect.width > 0 ? srcWidthInStage / destRect.width : 1,
+      scaleY: destRect.height > 0 ? srcHeightInStage / destRect.height : 1,
+      translateX: stageSrcCenterX - (destRect.x + destRect.width / 2),
+      translateY: stageSrcCenterY - (destRect.y + destRect.height / 2),
     };
-  }, [capture, destRect]);
+  }, [
+    capture,
+    containerHeight,
+    containerWidth,
+    destRect,
+    stageHeight,
+    stageWidth,
+    virtualRotationDeg,
+  ]);
 
   const initTransformsRef = useRef(initTransforms);
   initTransformsRef.current = initTransforms;
@@ -175,19 +291,39 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
       clearTimeout(timeoutRef.current);
       timeoutRef.current = null;
     }
+    if (settleFallbackTimerRef.current) {
+      clearTimeout(settleFallbackTimerRef.current);
+      settleFallbackTimerRef.current = null;
+    }
+    if (loadWatchdogTimerRef.current) {
+      clearTimeout(loadWatchdogTimerRef.current);
+      loadWatchdogTimerRef.current = null;
+    }
     cancelAnimation(liquidTranslateX);
   }, [liquidTranslateX]);
 
   const finishAccept = useCallback(() => {
+    if (finishDispatchedRef.current) return;
     const current = activeCaptureRef.current;
     if (!current) return;
+    finishDispatchedRef.current = true;
+    if (settleFallbackTimerRef.current) {
+      clearTimeout(settleFallbackTimerRef.current);
+      settleFallbackTimerRef.current = null;
+    }
     onFlyToCloudLanding?.();
     void onAccepted(current);
   }, [onAccepted, onFlyToCloudLanding]);
 
   const finishCancel = useCallback(() => {
+    if (finishDispatchedRef.current) return;
     const current = activeCaptureRef.current;
     if (!current) return;
+    finishDispatchedRef.current = true;
+    if (settleFallbackTimerRef.current) {
+      clearTimeout(settleFallbackTimerRef.current);
+      settleFallbackTimerRef.current = null;
+    }
     onCancelled(current);
   }, [onCancelled]);
 
@@ -201,6 +337,9 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
       setIsSettling(true);
 
       if (mode === 'cancel') {
+        settleFallbackTimerRef.current = setTimeout(() => {
+          finishCancel();
+        }, 260);
         backdropOpacity.value = withTiming(0, {
           duration: 160,
           easing: Easing.out(Easing.cubic),
@@ -223,18 +362,28 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
             duration: 160,
             easing: Easing.in(Easing.cubic),
           },
-          (finished) => {
-            if (finished) {
-              runOnJS(finishCancel)();
-            }
+          () => {
+            runOnJS(finishCancel)();
           }
         );
         return;
       }
 
+      settleFallbackTimerRef.current = setTimeout(() => {
+        finishAccept();
+      }, 460);
+
       const barWidth = Math.min(containerWidth - spacing.gutterXl * 2, 320);
-      const cloudCenterX = containerWidth / 2 - (barWidth / 2 - 24);
-      const cloudCenterY = containerHeight - (insets.bottom + spacing.gutterXl + 24);
+      const portraitCloudX = containerWidth / 2 - (barWidth / 2 - 24);
+      const portraitCloudY = containerHeight - (insets.bottom + spacing.gutterXl + 24);
+      const cpx = portraitCloudX - containerWidth / 2;
+      const cpy = portraitCloudY - containerHeight / 2;
+      const cloudCenterX =
+        stageWidth / 2 +
+        (virtualRotationDeg === 90 ? cpy : virtualRotationDeg === -90 ? -cpy : cpx);
+      const cloudCenterY =
+        stageHeight / 2 +
+        (virtualRotationDeg === 90 ? -cpx : virtualRotationDeg === -90 ? cpx : cpy);
       const cardCenterX = destRect.x + destRect.width / 2;
       const cardCenterY = destRect.y + destRect.height / 2;
       const targetX = cloudCenterX - cardCenterX;
@@ -273,10 +422,8 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
             duration: 90,
             easing: Easing.out(Easing.cubic),
           },
-          (finished) => {
-            if (finished) {
-              runOnJS(finishAccept)();
-            }
+          () => {
+            runOnJS(finishAccept)();
           }
         )
       );
@@ -301,13 +448,18 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
       finishCancel,
       insets.bottom,
       pillsOpacity,
+      stageHeight,
+      stageWidth,
+      virtualRotationDeg,
     ]
   );
 
   const handleSettleRef = useRef(handleSettle);
   handleSettleRef.current = handleSettle;
 
-  // Mount / capture reset & 5-second auto-accept gate (runs once per capture)
+  // Mount / capture reset & 1200ms onLoad watchdog (runs once per capture)
+  const handlePreviewImageLoadRef = useRef<() => void>(() => {});
+
   useEffect(() => {
     activeCaptureRef.current = capture;
 
@@ -323,6 +475,7 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
       cancelAnimation(pillsOpacity);
       cancelAnimation(pillsTranslateY);
       settledRef.current = false;
+      finishDispatchedRef.current = false;
       extractedForIdRef.current = null;
       liquidStartedForIdRef.current = null;
       cardOpacity.value = 0;
@@ -333,6 +486,7 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
     }
 
     settledRef.current = false;
+    finishDispatchedRef.current = false;
     extractedForIdRef.current = null;
     liquidStartedForIdRef.current = null;
     setIsSettling(false);
@@ -350,6 +504,10 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
     backdropOpacity.value = 0;
     pillsOpacity.value = 0;
     pillsTranslateY.value = 18;
+
+    loadWatchdogTimerRef.current = setTimeout(() => {
+      handlePreviewImageLoadRef.current();
+    }, 1200);
 
     const backSub = BackHandler.addEventListener('hardwareBackPress', () => {
       handleSettleRef.current('cancel');
@@ -392,6 +550,10 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
 
   // Trigger GPU-only spring extraction and 5s review window once the decoded JPEG is ready
   const handlePreviewImageLoad = useCallback(() => {
+    if (loadWatchdogTimerRef.current) {
+      clearTimeout(loadWatchdogTimerRef.current);
+      loadWatchdogTimerRef.current = null;
+    }
     if (!capture || extractedForIdRef.current === capture.id || settledRef.current) {
       return;
     }
@@ -442,6 +604,7 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
     pillsOpacity,
     pillsTranslateY,
   ]);
+  handlePreviewImageLoadRef.current = handlePreviewImageLoad;
 
   const handleContainerLayout = useCallback((event: LayoutChangeEvent) => {
     const { width, height } = event.nativeEvent.layout;
@@ -501,130 +664,171 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
       onLayout={handleContainerLayout}
       style={[StyleSheet.absoluteFill, styles.container]}
     >
-      {/* Blurred captured photo backdrop + obsidian scrim */}
-      <Animated.View
-        pointerEvents="none"
-        style={[StyleSheet.absoluteFill, backdropAnimatedStyle]}
+      <View
+        style={{
+          position: 'absolute',
+          left: (containerWidth - stageWidth) / 2,
+          top: (containerHeight - stageHeight) / 2,
+          width: stageWidth,
+          height: stageHeight,
+          transform:
+            virtualRotationDeg !== 0
+              ? [{ rotate: `${virtualRotationDeg}deg` }]
+              : undefined,
+        }}
       >
-        <Image
-          source={{ uri: displayUri }}
-          blurRadius={blurTokens.backdropScrimBlurRadius}
-          fadeDuration={0}
-          resizeMethod="resize"
-          style={StyleSheet.absoluteFill}
-          resizeMode="cover"
-        />
-        <View style={[StyleSheet.absoluteFill, styles.scrim]} />
-      </Animated.View>
-
-      {/* Single continuous floating photo layer laid out once at destRect */}
-      <Animated.View
-        pointerEvents="none"
-        style={[
-          styles.floatingCard,
-          {
-            left: destRect.x,
-            top: destRect.y,
-            width: destRect.width,
-            height: destRect.height,
-          },
-          cardAnimatedStyle,
-        ]}
-      >
-        <Animated.View style={[styles.floatingCardClip, cardClipAnimatedStyle]}>
+        {/* Blurred captured photo backdrop + obsidian scrim */}
+        <Animated.View
+          pointerEvents="none"
+          style={[StyleSheet.absoluteFill, backdropAnimatedStyle]}
+        >
           <Image
             source={{ uri: displayUri }}
+            blurRadius={blurTokens.backdropScrimBlurRadius}
             fadeDuration={0}
             resizeMethod="resize"
-            onLoad={handlePreviewImageLoad}
-            onError={() => {
-              if (!useFallbackUri && capture.fallbackUri) {
-                setUseFallbackUri(true);
-              } else {
-                handlePreviewImageLoad();
-              }
-            }}
-            style={styles.previewImage}
+            style={StyleSheet.absoluteFill}
             resizeMode="cover"
           />
+          <View style={[StyleSheet.absoluteFill, styles.scrim]} />
         </Animated.View>
-      </Animated.View>
 
-      {/* 3D Convex Liquid-Glass Cancel / Done Pills directly below the card */}
-      <Animated.View
-        style={[
-          styles.actionsDock,
-          { top: destRect.y + destRect.height + BUTTON_GAP },
-          pillsAnimatedStyle,
-        ]}
-      >
-        <View style={styles.actionsRow}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Discard photo"
-            disabled={isSettling}
-            onPress={() => handleSettle('cancel')}
-            style={({ pressed }) => [
-              styles.actionPill,
-              pressed && !isSettling && styles.pillPressed,
+        {/* Single continuous floating photo layer laid out once at destRect */}
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.floatingCard,
+            {
+              left: destRect.x,
+              top: destRect.y,
+              width: destRect.width,
+              height: destRect.height,
+            },
+            cardAnimatedStyle,
+          ]}
+        >
+          <Animated.View style={[styles.floatingCardClip, cardClipAnimatedStyle]}>
+            <Image
+              source={{ uri: displayUri }}
+              fadeDuration={0}
+              resizeMethod="resize"
+              onLoad={handlePreviewImageLoad}
+              onError={() => {
+                if (!useFallbackUri && capture.fallbackUri) {
+                  setUseFallbackUri(true);
+                } else {
+                  handlePreviewImageLoad();
+                }
+              }}
+              style={styles.previewImage}
+              resizeMode="cover"
+            />
+          </Animated.View>
+        </Animated.View>
+
+        {/* 3D Convex Liquid-Glass Cancel / Done Pills */}
+        <Animated.View
+          style={[
+            styles.actionsDock,
+            isLandscapeLayout
+              ? {
+                  left: destRect.x + destRect.width + BUTTON_GAP,
+                  right: undefined,
+                  top: destRect.y,
+                  width: horizontalPillWidth,
+                  height: destRect.height,
+                  paddingHorizontal: 0,
+                  justifyContent: 'center',
+                }
+              : { top: destRect.y + destRect.height + BUTTON_GAP },
+            pillsAnimatedStyle,
+          ]}
+        >
+          <View
+            style={[
+              styles.actionsRow,
+              isLandscapeLayout && styles.actionsColumn,
             ]}
           >
-            <Image
-              source={require('../../assets/pill-glass-cancel.png')}
-              resizeMode="stretch"
-              pointerEvents="none"
-              style={[StyleSheet.absoluteFill, styles.pillBgImage]}
-            />
-            <View style={styles.pillContent}>
-              <Ionicons name="close" size={18} color={CANCEL_ROSE} />
-              <Text style={[typography.labelLg, { color: CANCEL_ROSE }]}>
-                Cancel
-              </Text>
-            </View>
-          </Pressable>
+            {(() => {
+              const cancelPill = (
+                <Pressable
+                  key="cancel"
+                  accessibilityRole="button"
+                  accessibilityLabel="Discard photo"
+                  disabled={isSettling}
+                  onPress={() => handleSettle('cancel')}
+                  style={({ pressed }) => [
+                    styles.actionPill,
+                    isLandscapeLayout && styles.actionPillFullWidth,
+                    pressed && !isSettling && styles.pillPressed,
+                  ]}
+                >
+                  <Image
+                    source={require('../../assets/pill-glass-cancel.png')}
+                    resizeMode="stretch"
+                    pointerEvents="none"
+                    style={[StyleSheet.absoluteFill, styles.pillBgImage]}
+                  />
+                  <View style={styles.pillContent}>
+                    <Ionicons name="close" size={18} color={CANCEL_ROSE} />
+                    <Text style={[typography.labelLg, { color: CANCEL_ROSE }]}>
+                      Cancel
+                    </Text>
+                  </View>
+                </Pressable>
+              );
 
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Keep photo"
-            disabled={isSettling}
-            onLayout={handleDonePillLayout}
-            onPress={() => handleSettle('accept')}
-            style={({ pressed }) => [
-              styles.actionPill,
-              pressed && !isSettling && styles.pillPressed,
-            ]}
-          >
-            <Image
-              source={require('../../assets/pill-glass-done-base.png')}
-              resizeMode="stretch"
-              pointerEvents="none"
-              style={[StyleSheet.absoluteFill, styles.pillBgImage]}
-            />
-            {pillWidth > 0 && (
-              <Animated.View
-                pointerEvents="none"
-                style={[
-                  styles.liquidCapsuleWrap,
-                  { width: pillWidth },
-                  liquidAnimatedStyle,
-                ]}
-              >
-                <Image
-                  source={require('../../assets/pill-glass-done-liquid.png')}
-                  resizeMode="stretch"
-                  style={styles.pillBgImage}
-                />
-              </Animated.View>
-            )}
-            <View style={styles.pillContent}>
-              <Ionicons name="checkmark" size={18} color="#A6DFC0" />
-              <Text style={[typography.labelLg, { color: brandColors.glassWhite }]}>
-                Done
-              </Text>
-            </View>
-          </Pressable>
-        </View>
-      </Animated.View>
+              const donePill = (
+                <Pressable
+                  key="done"
+                  accessibilityRole="button"
+                  accessibilityLabel="Keep photo"
+                  disabled={isSettling}
+                  onLayout={handleDonePillLayout}
+                  onPress={() => handleSettle('accept')}
+                  style={({ pressed }) => [
+                    styles.actionPill,
+                    isLandscapeLayout && styles.actionPillFullWidth,
+                    pressed && !isSettling && styles.pillPressed,
+                  ]}
+                >
+                  <Image
+                    source={require('../../assets/pill-glass-done-base.png')}
+                    resizeMode="stretch"
+                    pointerEvents="none"
+                    style={[StyleSheet.absoluteFill, styles.pillBgImage]}
+                  />
+                  {pillWidth > 0 && (
+                    <Animated.View
+                      pointerEvents="none"
+                      style={[
+                        styles.liquidCapsuleWrap,
+                        { width: pillWidth },
+                        liquidAnimatedStyle,
+                      ]}
+                    >
+                      <Image
+                        source={require('../../assets/pill-glass-done-liquid.png')}
+                        resizeMode="stretch"
+                        style={styles.pillBgImage}
+                      />
+                    </Animated.View>
+                  )}
+                  <View style={styles.pillContent}>
+                    <Ionicons name="checkmark" size={18} color="#A6DFC0" />
+                    <Text style={[typography.labelLg, { color: brandColors.glassWhite }]}>
+                      Done
+                    </Text>
+                  </View>
+                </Pressable>
+              );
+
+              return isLandscapeLayout ? [donePill, cancelPill] : [cancelPill, donePill];
+            })()}
+          </View>
+        </Animated.View>
+      </View>
     </View>
   );
 };
@@ -668,6 +872,9 @@ const styles = StyleSheet.create({
     maxWidth: 340,
     gap: spacing.gutterMd,
   },
+  actionsColumn: {
+    flexDirection: 'column',
+  },
   actionPill: {
     flex: 1,
     height: BUTTON_HEIGHT,
@@ -676,6 +883,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
+  },
+  actionPillFullWidth: {
+    flex: undefined,
+    width: '100%',
   },
   pillBgImage: {
     width: '100%',

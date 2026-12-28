@@ -18,6 +18,7 @@ interface GravityShutterButtonProps {
   capturePulse: number;
   onPress?: () => void;
   onPressIn?: () => void;
+  onOrientationChange?: (angleDeg: 0 | 90 | -90) => void;
 }
 
 const OUTER_SIZE = 80;
@@ -25,6 +26,8 @@ const CORE_SIZE = 56;
 const SENSOR_INTERVAL_MS = 20;
 const FILTER_ALPHA = 0.45;
 const FLAT_THRESHOLD = 0.14;
+const ORIENTATION_THRESHOLD = 0.35;
+const ORIENTATION_HYSTERESIS = 1.25;
 
 // Continuous UI-thread spring-damper ODE (~0.57 damping ratio):
 // fast response (~170ms), weighty feel, subtle single overshoot, zero spring restarts.
@@ -45,6 +48,7 @@ export const GravityShutterButton: React.FC<GravityShutterButtonProps> = ({
   capturePulse,
   onPress,
   onPressIn,
+  onOrientationChange,
 }) => {
   const targetAngleDeg = useSharedValue(0);
   const rotationDeg = useSharedValue(0);
@@ -53,6 +57,9 @@ export const GravityShutterButton: React.FC<GravityShutterButtonProps> = ({
 
   const filteredGravityRef = useRef<{ gx: number; gy: number }>({ gx: 0, gy: 1 });
   const lastTargetAngleRef = useRef<number>(0);
+  const snappedOrientationRef = useRef<0 | 90 | -90>(0);
+  const onOrientationChangeRef = useRef(onOrientationChange);
+  onOrientationChangeRef.current = onOrientationChange;
   const prevPulseRef = useRef<number>(capturePulse);
 
   // Continuous physics step on the native UI thread — avoids cancelling/restarting
@@ -116,8 +123,22 @@ export const GravityShutterButton: React.FC<GravityShutterButtonProps> = ({
           filteredGravityRef.current = { gx, gy };
 
           // Hold steady when device is lying nearly flat so noise doesn't spin the arc
-          if (Math.hypot(gx, gy) < FLAT_THRESHOLD) {
+          const mag = Math.hypot(gx, gy);
+          if (mag < FLAT_THRESHOLD) {
             return;
+          }
+
+          if (mag >= ORIENTATION_THRESHOLD) {
+            let nextOrientation: 0 | 90 | -90 = snappedOrientationRef.current;
+            if (Math.abs(gx) > Math.abs(gy) * ORIENTATION_HYSTERESIS) {
+              nextOrientation = gx < 0 ? 90 : -90;
+            } else if (Math.abs(gy) > Math.abs(gx) * ORIENTATION_HYSTERESIS && gy > 0) {
+              nextOrientation = 0;
+            }
+            if (nextOrientation !== snappedOrientationRef.current) {
+              snappedOrientationRef.current = nextOrientation;
+              onOrientationChangeRef.current?.(nextOrientation);
+            }
           }
 
           // Positive rotate is CW in RN: upright (0, +1) -> 0 deg (6 o'clock bottom)
