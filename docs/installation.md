@@ -2,7 +2,21 @@
 
 [← Back to README](../README.md) · Next: [Connecting to Click Server](connecting-to-server.md)
 
-This guide walks through installing, running, and building Click Frontend from a fresh machine.
+This guide covers installing the prebuilt Android APK (fastest path) as well as running and building Click Frontend from source.
+
+## Option 1: Install the Prebuilt APK (Recommended for Users)
+
+If you just want to use Click on your Android phone, you do not need Node.js, Android Studio, or Expo.
+
+1. On your Android phone, open the [latest Click Frontend release](https://github.com/codebysnorlax/click-frontend/releases/latest) and download the `.apk` asset.
+2. Tap the downloaded APK file to install it (allow "Install unknown apps" for your browser or file manager if Android prompts you).
+3. Open Click, then follow [Connecting to Click Server](connecting-to-server.md) to pair with your server.
+
+**Verify**: Open Click and check **Settings → About → App Version** matches the release you downloaded.
+
+---
+
+For building or running from source, continue with the steps below.
 
 ## Prerequisites
 

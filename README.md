@@ -6,15 +6,15 @@ After the server confirms durable storage, Click automatically removes old local
 
 ## Quick Start
 
-1. Set up and start the backend first: follow the [Click Server Installation Guide](https://github.com/codebysnorlax/click-server/blob/main/docs/installation.md).
-2. Install this app and dependencies: follow [Installation and Builds](docs/installation.md).
+1. Download and install the latest Android APK from [GitHub Releases](https://github.com/codebysnorlax/click-frontend/releases/latest) (or build from source using [Installation and Builds](docs/installation.md)).
+2. Set up and start the backend: follow the [Click Server Installation Guide](https://github.com/codebysnorlax/click-server/blob/main/docs/installation.md).
 3. Pair your phone via QR code or pairing code: follow [Connecting to Click Server](docs/connecting-to-server.md).
 
 ## Documentation
 
 | Guide | What it covers |
 | --- | --- |
-| [Installation and Builds](docs/installation.md) | Prerequisites, local setup, Expo Go vs. native builds, EAS APK/AAB builds, and dev commands |
+| [Installation and Builds](docs/installation.md) | Prebuilt APK install, prerequisites, local setup, Expo Go vs. native builds, EAS APK/AAB builds, and dev commands |
 | [Connecting to Click Server](docs/connecting-to-server.md) | QR & manual pairing, LAN/Tailscale/Cloudflare/VPS links, fallback URL, custom headers, offline behavior |
 | [Architecture and File Structure](docs/architecture.md) | How the app works end-to-end, Mermaid diagram, sync lifecycle, and annotated folder layout |
 | [Features and Settings](docs/features-and-settings.md) | Camera controls, instant preview, cache manager (clear vs. force-erase), status indicators, and settings defaults |
