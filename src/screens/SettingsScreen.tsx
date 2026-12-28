@@ -36,6 +36,7 @@ import {
   typography,
 } from '../theme/tokens';
 import type { RootStackParamList } from '../types/click';
+import appConfig from '../../app.json';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Settings'>;
 
@@ -731,10 +732,13 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
           {renderSectionHeader('about', 'About')}
           {!collapsed.about && (
             <View style={styles.sectionBody}>
-              {renderRow('Application', 'Click')}
-              {renderRow('App Version', 'v01.01.05', { mono: true })}
-              {/* Populated once the server API version endpoint is available */}
-              {renderRow('Server API Version', 'v--.--.--', { mono: true })}
+              {renderRow('Application', appConfig.expo.name || 'Click')}
+              {renderRow('App Version', `v${appConfig.expo.version}`, { mono: true })}
+              {renderRow(
+                'Server API Version',
+                settings.serverApiVersion || '—',
+                { mono: true }
+              )}
               <View style={styles.row}>
                 <Text style={[typography.bodyMd, { color: theme.onSurfaceVariant }]}>
                   Developer
