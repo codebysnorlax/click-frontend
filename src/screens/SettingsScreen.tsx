@@ -31,6 +31,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AmbientCanvas, type BlurTargetRef } from '../components/AmbientCanvas';
 import { GlassButton } from '../components/GlassButton';
 import { GlassCard } from '../components/GlassCard';
+import {
+  GlassToastNotification,
+  type GlassToastData,
+  type GlassToastTone,
+} from '../components/GlassToastNotification';
 import { GlassToggle } from '../components/GlassToggle';
 import { PairServerModal } from '../components/PairServerModal';
 import { useAppState } from '../context/AppStateContext';
@@ -470,6 +475,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
     updateAppSettings,
     saveCustomHeaders,
     saveServerUrl,
+    renameDevice,
     testServerConnection,
     pairWithServer,
     rotateToken,
@@ -505,15 +511,24 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
 
   const [editingDeviceName, setEditingDeviceName] = useState(false);
   const [draftDeviceName, setDraftDeviceName] = useState(settings.deviceName);
+  const [isRenamingDevice, setIsRenamingDevice] = useState(false);
+  const [glassToast, setGlassToast] = useState<GlassToastData | null>(null);
+  const toastSeqRef = useRef(0);
 
-  const [connectionFeedback, setConnectionFeedback] = useState<{
-    ok: boolean;
-    message: string;
-  } | null>(null);
-  const [rotateFeedback, setRotateFeedback] = useState<{
-    ok: boolean;
-    message: string;
-  } | null>(null);
+  const showGlassToast = useCallback(
+    (message: string, tone: GlassToastTone = 'info') => {
+      const trimmed = message.trim();
+      if (!trimmed) return;
+      toastSeqRef.current += 1;
+      setGlassToast({ id: toastSeqRef.current, message: trimmed, tone });
+    },
+    []
+  );
+
+  const dismissGlassToast = useCallback((id: number) => {
+    setGlassToast((prev) => (prev?.id === id ? null : prev));
+  }, []);
+
   const [galleryError, setGalleryError] = useState<string | null>(null);
   const [pairModalOpen, setPairModalOpen] = useState(false);
   const [removeConnectionStep, setRemoveConnectionStep] = useState<0 | 1 | 2>(0);
@@ -609,13 +624,12 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
     setIsRemovingConnection(true);
     try {
       await disconnectServer();
-      setConnectionFeedback(null);
-      setRotateFeedback(null);
       setRemoveConnectionStep(0);
+      showGlassToast('Server connection removed.', 'info');
     } finally {
       setIsRemovingConnection(false);
     }
-  }, [disconnectServer, isRemovingConnection]);
+  }, [disconnectServer, isRemovingConnection, showGlassToast]);
 
   const handleOpenDeveloperInstagram = useCallback(() => {
     void Linking.openURL(DEVELOPER_INSTAGRAM_URL).catch(() => {
@@ -630,7 +644,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
   const handleSaveServerUrl = async () => {
     await saveServerUrl(draftServerUrl);
     setEditingServerUrl(false);
-    setConnectionFeedback(null);
+    showGlassToast('Server URL saved.', 'info');
   };
 
   const handleSaveFallbackUrl = async () => {
@@ -725,22 +739,34 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
 
   const handleSaveDeviceName = async () => {
     const trimmed = draftDeviceName.trim();
-    if (trimmed) {
-      await updateAppSettings({ deviceName: trimmed });
+    if (!trimmed) {
+      showGlassToast('Device name cannot be empty.', 'error');
+      return;
     }
-    setEditingDeviceName(false);
+
+    setIsRenamingDevice(true);
+    try {
+      const res = await renameDevice(trimmed);
+      showGlassToast(
+        res.message,
+        res.ok ? (res.synced ? 'success' : 'info') : 'error'
+      );
+      if (res.ok) {
+        setEditingDeviceName(false);
+      }
+    } finally {
+      setIsRenamingDevice(false);
+    }
   };
 
   const handleTestConnection = async () => {
-    setConnectionFeedback(null);
     const res = await testServerConnection();
-    setConnectionFeedback(res);
+    showGlassToast(res.message, res.ok ? 'success' : 'error');
   };
 
   const handleRotateToken = async () => {
-    setRotateFeedback(null);
     const res = await rotateToken();
-    setRotateFeedback(res);
+    showGlassToast(res.message, res.ok ? 'success' : 'error');
   };
 
   const renderCollapsibleSection = (
@@ -790,9 +816,9 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
   const registrationColor = settings.isRegistered ? brandColors.syncSage : theme.error;
   const serverVersionLabel =
     settings.serverVersion && settings.serverApiVersion
-      ? `${settings.serverVersion} (API ${settings.serverApiVersion})`
+      ? `(API ${settings.serverApiVersion}) ${settings.serverVersion}`
       : settings.serverVersion ||
-        (settings.serverApiVersion ? `API ${settings.serverApiVersion}` : '—');
+        (settings.serverApiVersion ? `(API ${settings.serverApiVersion})` : '—');
 
   let pingText = '—';
   let pingColor = theme.onSurfaceVariant;
@@ -989,22 +1015,6 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
                 }}
                 style={styles.fullButton}
               />
-
-              {(connectionFeedback || settings.lastConnectionError) && (
-                <Text
-                  style={[
-                    typography.bodySm,
-                    {
-                      color: connectionFeedback?.ok ? brandColors.syncSage : theme.error,
-                      marginTop: spacing.gutterSm,
-                    },
-                  ]}
-                >
-                  {connectionFeedback
-                    ? connectionFeedback.message
-                    : settings.lastConnectionError}
-                </Text>
-              )}
             </>
           )}
 
@@ -1296,6 +1306,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
                     placeholder="Android Device"
                     placeholderTextColor={theme.outline}
                     autoCapitalize="words"
+                    maxLength={80}
                     style={[
                       typography.bodyMd,
                       styles.inlineInput,
@@ -1306,6 +1317,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
                     <GlassButton
                       themeMode={settings.theme}
                       title="Cancel"
+                      disabled={isRenamingDevice}
                       onPress={() => {
                         setDraftDeviceName(settings.deviceName);
                         setEditingDeviceName(false);
@@ -1316,6 +1328,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
                       themeMode={settings.theme}
                       variant="primary"
                       title="Save"
+                      loading={isRenamingDevice}
                       onPress={() => {
                         void handleSaveDeviceName();
                       }}
@@ -1347,6 +1360,20 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
                     />
                   </View>
                 </Pressable>
+              )}
+
+              {settings.isPaired && settings.deviceNameDirty && (
+                <Text
+                  style={[
+                    typography.bodySm,
+                    {
+                      color: theme.onSurfaceVariant,
+                      marginBottom: spacing.gutterSm,
+                    },
+                  ]}
+                >
+                  Pending name change will sync to server when connected.
+                </Text>
               )}
 
               {renderRow(
@@ -1553,20 +1580,6 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
                 onPress={() => setRemoveConnectionStep(1)}
                 style={styles.secondaryButton}
               />
-
-              {rotateFeedback && (
-                <Text
-                  style={[
-                    typography.bodySm,
-                    {
-                      color: rotateFeedback.ok ? brandColors.syncSage : theme.error,
-                      marginTop: spacing.gutterSm,
-                    },
-                  ]}
-                >
-                  {rotateFeedback.message}
-                </Text>
-              )}
             </>
           )}
 
@@ -1727,7 +1740,18 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
         initialDeviceName={settings.deviceName}
         isSubmitting={isPairing}
         onClose={() => setPairModalOpen(false)}
-        onSubmit={pairWithServer}
+        onSubmit={async (serverUrl, pairingCode, deviceName, qrFallbackUrl) => {
+          const res = await pairWithServer(
+            serverUrl,
+            pairingCode,
+            deviceName,
+            qrFallbackUrl
+          );
+          if (res.ok) {
+            showGlassToast('Device paired with server.', 'success');
+          }
+          return res;
+        }}
       />
 
       {removeConnectionStep > 0 && (
@@ -1855,6 +1879,13 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
           </GlassCard>
         </View>
       )}
+
+      <GlassToastNotification
+        toast={glassToast}
+        themeMode={settings.theme}
+        blurTarget={blurTargetRef}
+        onDismiss={dismissGlassToast}
+      />
     </View>
   );
 };

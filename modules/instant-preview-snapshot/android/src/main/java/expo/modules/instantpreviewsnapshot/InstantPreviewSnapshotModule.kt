@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
 import androidx.camera.view.PreviewView
@@ -19,6 +20,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.util.Locale
 import java.util.UUID
 
 class InstantPreviewSnapshotModule : Module() {
@@ -29,6 +32,35 @@ class InstantPreviewSnapshotModule : Module() {
 
     OnDestroy {
       moduleScope.cancel()
+    }
+
+    AsyncFunction("getDeviceUidAsync") { promise: Promise ->
+      try {
+        val context = appContext.reactContext ?: appContext.currentActivity
+        if (context == null) {
+          promise.resolve(null)
+          return@AsyncFunction
+        }
+        val androidId = Settings.Secure.getString(
+          context.contentResolver,
+          Settings.Secure.ANDROID_ID
+        )?.trim()?.lowercase(Locale.US)
+        if (
+          androidId.isNullOrEmpty() ||
+          androidId == "9774d56d682e549c" ||
+          androidId.length < 8 ||
+          androidId.all { it == '0' }
+        ) {
+          promise.resolve(null)
+          return@AsyncFunction
+        }
+        val digest = MessageDigest.getInstance("SHA-256")
+          .digest("click-device-uid:$androidId".toByteArray(Charsets.UTF_8))
+        val hex = digest.joinToString("") { "%02x".format(it) }.take(24)
+        promise.resolve("and_$hex")
+      } catch (_: Throwable) {
+        promise.resolve(null)
+      }
     }
 
     AsyncFunction("capturePreviewAsync") { viewTag: Int?, promise: Promise ->

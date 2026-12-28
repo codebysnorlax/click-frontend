@@ -1,5 +1,7 @@
+import * as Crypto from 'expo-crypto';
 import { File } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
+import { getDeviceUidAsync } from '../../modules/instant-preview-snapshot';
 import type {
   ApiErrorCode,
   ApiResult,
@@ -15,6 +17,7 @@ import type {
 } from '../types/click';
 
 const DEVICE_TOKEN_KEY = 'click_device_token';
+const DEVICE_UID_KEY = 'click_device_uid';
 const CUSTOM_HEADERS_KEY = 'click_custom_headers';
 const MAX_CUSTOM_HEADERS = 3;
 const METADATA_TIMEOUT_MS = 10_000;
@@ -33,6 +36,7 @@ const RESERVED_HEADER_NAMES = new Set([
   'authorization',
   'content-type',
   'x-content-sha256',
+  'x-device-uid',
   'accept',
   'host',
   'content-length',
@@ -132,6 +136,51 @@ export async function clearDeviceToken(): Promise<void> {
   } catch {
     // Ignore if absent
   }
+}
+
+let cachedDeviceUidPromise: Promise<string> | null = null;
+
+async function resolveStableDeviceUid(): Promise<string> {
+  const nativeUid = await getDeviceUidAsync();
+  if (nativeUid && nativeUid.trim()) {
+    const trimmed = nativeUid.trim();
+    try {
+      const stored = await SecureStore.getItemAsync(DEVICE_UID_KEY);
+      if (stored !== trimmed) {
+        await SecureStore.setItemAsync(DEVICE_UID_KEY, trimmed);
+      }
+    } catch {
+      // Non-fatal if SecureStore backup fails; native ANDROID_ID remains deterministic.
+    }
+    return trimmed;
+  }
+
+  try {
+    const existing = await SecureStore.getItemAsync(DEVICE_UID_KEY);
+    if (existing && existing.trim()) {
+      return existing.trim();
+    }
+  } catch {
+    // Fall through to UUID generation if Keystore read fails.
+  }
+
+  const generated = `app_${Crypto.randomUUID().replace(/-/g, '')}`;
+  try {
+    await SecureStore.setItemAsync(DEVICE_UID_KEY, generated);
+  } catch {
+    // Non-fatal; cached in memory for the current session.
+  }
+  return generated;
+}
+
+export async function getStableDeviceUid(): Promise<string> {
+  if (!cachedDeviceUidPromise) {
+    cachedDeviceUidPromise = resolveStableDeviceUid().catch((err) => {
+      cachedDeviceUidPromise = null;
+      throw err;
+    });
+  }
+  return cachedDeviceUidPromise;
 }
 
 export function normalizeServerUrl(rawUrl: string): string | null {
@@ -281,9 +330,11 @@ export async function pairDevice(
     };
   }
 
+  const deviceUid = (req.deviceUid?.trim() || (await getStableDeviceUid())).trim();
   const headers = await buildRequestHeaders({
     'Content-Type': 'application/json',
     Accept: 'application/json',
+    'X-Device-UID': deviceUid,
   });
 
   const result = await executeJsonRequest<PairDeviceResponse>(
@@ -294,6 +345,7 @@ export async function pairDevice(
       body: JSON.stringify({
         pairingCode: req.pairingCode.trim(),
         deviceName: req.deviceName.trim() || 'Android Device',
+        deviceUid,
       }),
     },
     METADATA_TIMEOUT_MS
@@ -316,11 +368,13 @@ export async function pairDevice(
 
 async function executeDeviceAuthRequest<T>(
   path: string,
-  method: 'GET' | 'POST',
+  method: 'GET' | 'POST' | 'PATCH',
   serverUrl: string,
   fallbackServerUrl: string | undefined,
   missingTokenError: string,
-  timeoutMs = METADATA_TIMEOUT_MS
+  timeoutMs = METADATA_TIMEOUT_MS,
+  jsonBody?: unknown,
+  tokenOverride?: string | null
 ): Promise<ApiResult<T>> {
   const baseUrl = normalizeServerUrl(serverUrl);
   if (!baseUrl) {
@@ -331,7 +385,11 @@ async function executeDeviceAuthRequest<T>(
     };
   }
 
-  const token = await getDeviceToken();
+  const [storedToken, deviceUid] = await Promise.all([
+    tokenOverride !== undefined ? Promise.resolve(tokenOverride) : getDeviceToken(),
+    getStableDeviceUid(),
+  ]);
+  const token = storedToken;
   if (!token) {
     return {
       ok: false,
@@ -340,31 +398,30 @@ async function executeDeviceAuthRequest<T>(
     };
   }
 
-  const headers = await buildRequestHeaders({
+  const baseHeaders: Record<string, string> = {
     Accept: 'application/json',
     Authorization: `Bearer ${token}`,
-  });
+    'X-Device-UID': deviceUid,
+  };
+  let body: string | undefined;
+  if (jsonBody !== undefined) {
+    baseHeaders['Content-Type'] = 'application/json';
+    body = JSON.stringify(jsonBody);
+  }
 
-  const primaryRes = await executeJsonRequest<T>(
-    `${baseUrl}${path}`,
-    {
-      method,
-      headers,
-    },
-    timeoutMs
-  );
+  const headers = await buildRequestHeaders(baseHeaders);
+  const init: RequestInit = {
+    method,
+    headers,
+    ...(body !== undefined ? { body } : {}),
+  };
+
+  const primaryRes = await executeJsonRequest<T>(`${baseUrl}${path}`, init, timeoutMs);
 
   if (!primaryRes.ok && (primaryRes.code === 'NETWORK' || primaryRes.code === 'TIMEOUT')) {
     const fallbackBase = fallbackServerUrl ? normalizeServerUrl(fallbackServerUrl) : null;
     if (fallbackBase && fallbackBase !== baseUrl) {
-      return executeJsonRequest<T>(
-        `${fallbackBase}${path}`,
-        {
-          method,
-          headers,
-        },
-        timeoutMs
-      );
+      return executeJsonRequest<T>(`${fallbackBase}${path}`, init, timeoutMs);
     }
   }
 
@@ -381,6 +438,31 @@ export async function getDeviceMe(
     serverUrl,
     fallbackServerUrl,
     "This device isn't paired yet. Pair it in Security settings."
+  );
+}
+
+export async function updateDeviceName(
+  serverUrl: string,
+  deviceName: string,
+  fallbackServerUrl?: string
+): Promise<ApiResult<DeviceMeResponse>> {
+  const trimmed = deviceName.trim();
+  if (!trimmed) {
+    return {
+      ok: false,
+      code: 'UNCONFIGURED',
+      error: 'Device name cannot be empty.',
+    };
+  }
+
+  return executeDeviceAuthRequest<DeviceMeResponse>(
+    '/api/v1/devices/me',
+    'PATCH',
+    serverUrl,
+    fallbackServerUrl,
+    "This device isn't paired yet. Pair it in Security settings.",
+    METADATA_TIMEOUT_MS,
+    { deviceName: trimmed }
   );
 }
 
@@ -413,7 +495,8 @@ export async function rotateDeviceToken(
 
 export async function unpairDevice(
   serverUrl: string,
-  fallbackServerUrl?: string
+  fallbackServerUrl?: string,
+  tokenOverride?: string | null
 ): Promise<ApiResult<UnpairDeviceResponse>> {
   return executeDeviceAuthRequest<UnpairDeviceResponse>(
     '/api/v1/devices/unpair',
@@ -421,7 +504,9 @@ export async function unpairDevice(
     serverUrl,
     fallbackServerUrl,
     'No active device token found.',
-    3000
+    3000,
+    undefined,
+    tokenOverride
   );
 }
 
@@ -844,7 +929,10 @@ export async function pingServerHealth(
     };
   }
 
-  const token = await getDeviceToken();
+  const [token, deviceUid] = await Promise.all([
+    getDeviceToken(),
+    getStableDeviceUid(),
+  ]);
   if (!token) {
     return {
       ok: false,
@@ -857,6 +945,7 @@ export async function pingServerHealth(
   const headers = await buildRequestHeaders({
     Accept: 'application/json',
     Authorization: `Bearer ${token}`,
+    'X-Device-UID': deviceUid,
   });
   const primary = await attemptAuthHealthPing(baseUrl, headers, timeoutMs);
   if (primary.ok) {

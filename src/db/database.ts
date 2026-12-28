@@ -149,6 +149,7 @@ async function ensureDatabase(): Promise<SQLite.SQLiteDatabase> {
         ['server_id', ''],
         ['device_id', ''],
         ['device_name', getDefaultDeviceName()],
+        ['device_name_dirty', 'false'],
         ['is_paired', 'false'],
         ['is_registered', 'false'],
         ['allow_wifi', 'true'],
@@ -219,6 +220,7 @@ export async function getSettings(): Promise<AppSettings> {
     serverApiVersion: map.get('server_api_version') ?? '',
     deviceId: map.get('device_id') ?? '',
     deviceName: map.get('device_name') || getDefaultDeviceName(),
+    deviceNameDirty: parseBoolean(map.get('device_name_dirty'), false),
     isPaired: parseBoolean(map.get('is_paired'), false),
     isRegistered: parseBoolean(map.get('is_registered'), false),
     allowWifi: parseBoolean(map.get('allow_wifi'), true),
@@ -256,6 +258,9 @@ export async function updateSettings(partial: Partial<AppSettings>): Promise<App
   }
   if (partial.deviceId !== undefined) entries.push(['device_id', partial.deviceId]);
   if (partial.deviceName !== undefined) entries.push(['device_name', partial.deviceName]);
+  if (partial.deviceNameDirty !== undefined) {
+    entries.push(['device_name_dirty', String(partial.deviceNameDirty)]);
+  }
   if (partial.isPaired !== undefined) entries.push(['is_paired', String(partial.isPaired)]);
   if (partial.isRegistered !== undefined) {
     entries.push(['is_registered', String(partial.isRegistered)]);

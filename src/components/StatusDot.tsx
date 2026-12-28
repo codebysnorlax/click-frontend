@@ -3,25 +3,18 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, {
   cancelAnimation,
   Easing,
-  runOnJS,
   useAnimatedProps,
   useAnimatedStyle,
   useSharedValue,
   withDelay,
   withRepeat,
-  withSequence,
   withTiming,
 } from 'react-native-reanimated';
 import Svg, { Circle, Ellipse, G, Path } from 'react-native-svg';
 import { statusDotColors, tabularNumsStyle, typography } from '../theme/tokens';
 
-export type StatusDotState = 'blue' | 'red' | 'green';
-type FeedbackPhase =
-  | 'idle'
-  | 'success_blinking'
-  | 'success_drawing'
-  | 'fail_drawing'
-  | 'fail_blinking';
+export type StatusDotState = 'blue' | 'red' | 'green' | 'error';
+type FeedbackPhase = 'idle' | 'success_drawing' | 'fail_drawing';
 
 interface StatusDotProps {
   state: StatusDotState;
@@ -42,6 +35,7 @@ const CHECK_RING_CIRCUMFERENCE = 2 * Math.PI * CHECK_RING_RADIUS;
 const CHECK_MARK_LENGTH = 15;
 const FAIL_DRAW_DURATION_MS = 620;
 const FAIL_CROSS_LENGTH = 11;
+const FAIL_CROSS_PATHS = ['M 8.5 8.5 L 15.5 15.5', 'M 15.5 8.5 L 8.5 15.5'] as const;
 
 // Scaled 22/24 placement of the rotating sync arrow inside the bottom-right badge centered at (17.2, 16.6)
 const SYNC_BOX_SIZE = 22;
@@ -61,10 +55,10 @@ function getPingColor(pingMs: number): string {
 
 /**
  * Top-right camera sync and server health indicator:
- * - Red dot: unpaired or server unreachable
+ * - Red dot: unpaired, revoked, or server unreachable
  * - Blue animated database + rotating sync SVG: waiting or actively uploading photos
- * - Green 3-pulse blink -> 0.7s SVG checkmark draw: durable verification feedback
- * - Red X SVG draw -> rapid 3 red blinks: upload/DB save failure before retry
+ * - 0.7s green checkmark SVG draw: immediate durable delivery confirmation
+ * - Red X SVG (with draw animation on failure): upload error state
  * - Monospace ping readout (e.g. 18ms): connected & idle live server latency
  */
 export const StatusDot: React.FC<StatusDotProps> = ({
@@ -81,7 +75,6 @@ export const StatusDot: React.FC<StatusDotProps> = ({
   const phaseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const spinDeg = useSharedValue(0);
-  const blinkOpacity = useSharedValue(1);
   const ringDashOffset = useSharedValue(CHECK_RING_CIRCUMFERENCE);
   const checkDashOffset = useSharedValue(CHECK_MARK_LENGTH);
   const failRingDashOffset = useSharedValue(CHECK_RING_CIRCUMFERENCE);
@@ -96,14 +89,12 @@ export const StatusDot: React.FC<StatusDotProps> = ({
   }, []);
 
   const cancelFeedbackAnimations = useCallback(() => {
-    cancelAnimation(blinkOpacity);
     cancelAnimation(ringDashOffset);
     cancelAnimation(checkDashOffset);
     cancelAnimation(failRingDashOffset);
     cancelAnimation(failCross1DashOffset);
     cancelAnimation(failCross2DashOffset);
   }, [
-    blinkOpacity,
     checkDashOffset,
     failCross1DashOffset,
     failCross2DashOffset,
@@ -114,14 +105,12 @@ export const StatusDot: React.FC<StatusDotProps> = ({
   const finishFeedbackPhase = useCallback(() => {
     clearPhaseTimer();
     cancelFeedbackAnimations();
-    blinkOpacity.value = 1;
-    setFeedbackPhase('idle');
-  }, [blinkOpacity, cancelFeedbackAnimations, clearPhaseTimer]);
+    setFeedbackPhase((prev) => (prev === 'idle' ? prev : 'idle'));
+  }, [cancelFeedbackAnimations, clearPhaseTimer]);
 
   const startCheckDrawPhase = useCallback(() => {
     clearPhaseTimer();
     cancelFeedbackAnimations();
-    blinkOpacity.value = 1;
 
     ringDashOffset.value = CHECK_RING_CIRCUMFERENCE;
     checkDashOffset.value = CHECK_MARK_LENGTH;
@@ -143,7 +132,6 @@ export const StatusDot: React.FC<StatusDotProps> = ({
       finishFeedbackPhase();
     }, CHECK_DRAW_DURATION_MS);
   }, [
-    blinkOpacity,
     cancelFeedbackAnimations,
     checkDashOffset,
     clearPhaseTimer,
@@ -151,33 +139,45 @@ export const StatusDot: React.FC<StatusDotProps> = ({
     ringDashOffset,
   ]);
 
-  const startFailBlinkPhase = useCallback(() => {
+  const startFailDrawPhase = useCallback(() => {
     clearPhaseTimer();
     cancelFeedbackAnimations();
-    blinkOpacity.value = 1;
-    setFeedbackPhase('fail_blinking');
 
-    blinkOpacity.value = withSequence(
-      withTiming(0.12, { duration: 90, easing: Easing.inOut(Easing.ease) }),
-      withTiming(1, { duration: 90, easing: Easing.inOut(Easing.ease) }),
-      withTiming(0.12, { duration: 90, easing: Easing.inOut(Easing.ease) }),
-      withTiming(1, { duration: 90, easing: Easing.inOut(Easing.ease) }),
-      withTiming(0.12, { duration: 90, easing: Easing.inOut(Easing.ease) }),
-      withTiming(
-        1,
-        { duration: 90, easing: Easing.inOut(Easing.ease) },
-        (finished) => {
-          if (finished) {
-            runOnJS(finishFeedbackPhase)();
-          }
-        }
-      )
+    failRingDashOffset.value = CHECK_RING_CIRCUMFERENCE;
+    failCross1DashOffset.value = FAIL_CROSS_LENGTH;
+    failCross2DashOffset.value = FAIL_CROSS_LENGTH;
+    setFeedbackPhase('fail_drawing');
+
+    failRingDashOffset.value = withTiming(0, {
+      duration: 280,
+      easing: Easing.out(Easing.cubic),
+    });
+    failCross1DashOffset.value = withDelay(
+      180,
+      withTiming(0, {
+        duration: 150,
+        easing: Easing.out(Easing.cubic),
+      })
+    );
+    failCross2DashOffset.value = withDelay(
+      310,
+      withTiming(0, {
+        duration: 150,
+        easing: Easing.out(Easing.cubic),
+      })
     );
 
     phaseTimerRef.current = setTimeout(() => {
       finishFeedbackPhase();
-    }, 640);
-  }, [blinkOpacity, cancelFeedbackAnimations, clearPhaseTimer, finishFeedbackPhase]);
+    }, FAIL_DRAW_DURATION_MS);
+  }, [
+    cancelFeedbackAnimations,
+    clearPhaseTimer,
+    failCross1DashOffset,
+    failCross2DashOffset,
+    failRingDashOffset,
+    finishFeedbackPhase,
+  ]);
 
   useEffect(() => {
     if (state === 'blue') {
@@ -201,86 +201,34 @@ export const StatusDot: React.FC<StatusDotProps> = ({
     const failureIncreased = uploadFailureSeq > prevFailureSeqRef.current;
     prevFailureSeqRef.current = uploadFailureSeq;
 
+    if (state === 'red' || state === 'blue') {
+      finishFeedbackPhase();
+      return;
+    }
+
     if (successIncreased && state === 'green') {
-      clearPhaseTimer();
-      cancelFeedbackAnimations();
-      setFeedbackPhase('success_blinking');
-      blinkOpacity.value = 1;
-      blinkOpacity.value = withSequence(
-        withTiming(0.15, { duration: 200, easing: Easing.inOut(Easing.ease) }),
-        withTiming(1, { duration: 200, easing: Easing.inOut(Easing.ease) }),
-        withTiming(0.15, { duration: 200, easing: Easing.inOut(Easing.ease) }),
-        withTiming(1, { duration: 200, easing: Easing.inOut(Easing.ease) }),
-        withTiming(0.15, { duration: 200, easing: Easing.inOut(Easing.ease) }),
-        withTiming(
-          1,
-          { duration: 200, easing: Easing.inOut(Easing.ease) },
-          (finished) => {
-            if (finished) {
-              runOnJS(startCheckDrawPhase)();
-            }
-          }
-        )
-      );
-      phaseTimerRef.current = setTimeout(() => {
-        startCheckDrawPhase();
-      }, 1320);
+      startCheckDrawPhase();
       return;
     }
 
-    if (failureIncreased) {
-      clearPhaseTimer();
-      cancelFeedbackAnimations();
-      blinkOpacity.value = 1;
-      failRingDashOffset.value = CHECK_RING_CIRCUMFERENCE;
-      failCross1DashOffset.value = FAIL_CROSS_LENGTH;
-      failCross2DashOffset.value = FAIL_CROSS_LENGTH;
-      setFeedbackPhase('fail_drawing');
-
-      failRingDashOffset.value = withTiming(0, {
-        duration: 280,
-        easing: Easing.out(Easing.cubic),
-      });
-      failCross1DashOffset.value = withDelay(
-        180,
-        withTiming(0, {
-          duration: 150,
-          easing: Easing.out(Easing.cubic),
-        })
-      );
-      failCross2DashOffset.value = withDelay(
-        310,
-        withTiming(0, {
-          duration: 150,
-          easing: Easing.out(Easing.cubic),
-        })
-      );
-
-      phaseTimerRef.current = setTimeout(() => {
-        startFailBlinkPhase();
-      }, FAIL_DRAW_DURATION_MS);
-      return;
+    if (failureIncreased && state === 'error') {
+      startFailDrawPhase();
     }
-
   }, [
-    blinkOpacity,
-    cancelFeedbackAnimations,
-    clearPhaseTimer,
-    failCross1DashOffset,
-    failCross2DashOffset,
-    failRingDashOffset,
+    finishFeedbackPhase,
     startCheckDrawPhase,
-    startFailBlinkPhase,
+    startFailDrawPhase,
     state,
     uploadFailureSeq,
     uploadSuccessSeq,
   ]);
 
   useEffect(() => {
-    if (
-      state !== 'green' &&
-      (feedbackPhase === 'success_blinking' || feedbackPhase === 'success_drawing')
-    ) {
+    if (state !== 'green' && feedbackPhase === 'success_drawing') {
+      finishFeedbackPhase();
+      return;
+    }
+    if (state !== 'error' && feedbackPhase === 'fail_drawing') {
       finishFeedbackPhase();
     }
   }, [feedbackPhase, finishFeedbackPhase, state]);
@@ -295,10 +243,6 @@ export const StatusDot: React.FC<StatusDotProps> = ({
 
   const innerSpinAnimatedStyle = useAnimatedStyle(() => ({
     transform: [{ rotate: `${spinDeg.value}deg` }],
-  }));
-
-  const blinkAnimatedStyle = useAnimatedStyle(() => ({
-    opacity: blinkOpacity.value,
   }));
 
   const ringAnimatedProps = useAnimatedProps(() => ({
@@ -326,6 +270,8 @@ export const StatusDot: React.FC<StatusDotProps> = ({
       ? Math.min(999, Math.max(0, Math.round(pingMs)))
       : null;
 
+  const failCrossProps = [failCross1AnimatedProps, failCross2AnimatedProps];
+
   return (
     <Pressable
       accessibilityRole="button"
@@ -337,48 +283,7 @@ export const StatusDot: React.FC<StatusDotProps> = ({
         { opacity: pressed ? 0.72 : 1 },
       ]}
     >
-      {feedbackPhase === 'fail_drawing' ? (
-        <View style={styles.checkDrawWrap}>
-          <Svg width={20} height={20} viewBox="0 0 24 24" fill="none">
-            <G originX={12} originY={12} rotation={-90}>
-              <AnimatedCircle
-                cx={12}
-                cy={12}
-                r={CHECK_RING_RADIUS}
-                stroke={statusDotColors.red}
-                strokeWidth={1.85}
-                strokeLinecap="round"
-                strokeDasharray={CHECK_RING_CIRCUMFERENCE}
-                animatedProps={failRingAnimatedProps}
-              />
-            </G>
-            <AnimatedPath
-              d="M 8.5 8.5 L 15.5 15.5"
-              stroke={statusDotColors.red}
-              strokeWidth={2.0}
-              strokeLinecap="round"
-              strokeDasharray={FAIL_CROSS_LENGTH}
-              animatedProps={failCross1AnimatedProps}
-            />
-            <AnimatedPath
-              d="M 15.5 8.5 L 8.5 15.5"
-              stroke={statusDotColors.red}
-              strokeWidth={2.0}
-              strokeLinecap="round"
-              strokeDasharray={FAIL_CROSS_LENGTH}
-              animatedProps={failCross2AnimatedProps}
-            />
-          </Svg>
-        </View>
-      ) : feedbackPhase === 'fail_blinking' ? (
-        <Animated.View
-          style={[
-            styles.dot,
-            { backgroundColor: statusDotColors.red },
-            blinkAnimatedStyle,
-          ]}
-        />
-      ) : state === 'red' ? (
+      {state === 'red' ? (
         <View style={[styles.dot, { backgroundColor: statusDotColors.red }]} />
       ) : state === 'blue' ? (
         <View style={styles.databaseSyncWrap}>
@@ -471,14 +376,57 @@ export const StatusDot: React.FC<StatusDotProps> = ({
             </Svg>
           </Animated.View>
         </View>
-      ) : feedbackPhase === 'success_blinking' ? (
-        <Animated.View
-          style={[
-            styles.dot,
-            { backgroundColor: statusDotColors.green },
-            blinkAnimatedStyle,
-          ]}
-        />
+      ) : feedbackPhase === 'fail_drawing' || state === 'error' ? (
+        <View style={styles.checkDrawWrap}>
+          <Svg width={20} height={20} viewBox="0 0 24 24" fill="none">
+            {feedbackPhase === 'fail_drawing' ? (
+              <>
+                <G originX={12} originY={12} rotation={-90}>
+                  <AnimatedCircle
+                    cx={12}
+                    cy={12}
+                    r={CHECK_RING_RADIUS}
+                    stroke={statusDotColors.red}
+                    strokeWidth={1.85}
+                    strokeLinecap="round"
+                    strokeDasharray={CHECK_RING_CIRCUMFERENCE}
+                    animatedProps={failRingAnimatedProps}
+                  />
+                </G>
+                {FAIL_CROSS_PATHS.map((d, idx) => (
+                  <AnimatedPath
+                    key={d}
+                    d={d}
+                    stroke={statusDotColors.red}
+                    strokeWidth={2.0}
+                    strokeLinecap="round"
+                    strokeDasharray={FAIL_CROSS_LENGTH}
+                    animatedProps={failCrossProps[idx]}
+                  />
+                ))}
+              </>
+            ) : (
+              <>
+                <Circle
+                  cx={12}
+                  cy={12}
+                  r={CHECK_RING_RADIUS}
+                  stroke={statusDotColors.red}
+                  strokeWidth={1.85}
+                />
+                {FAIL_CROSS_PATHS.map((d) => (
+                  <Path
+                    key={d}
+                    d={d}
+                    stroke={statusDotColors.red}
+                    strokeWidth={2.0}
+                    strokeLinecap="round"
+                  />
+                ))}
+              </>
+            )}
+          </Svg>
+        </View>
       ) : feedbackPhase === 'success_drawing' ? (
         <View style={styles.checkDrawWrap}>
           <Svg width={20} height={20} viewBox="0 0 24 24" fill="none">

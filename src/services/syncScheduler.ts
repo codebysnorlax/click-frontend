@@ -211,7 +211,10 @@ async function handleUploadStepFailure(
 ): Promise<UploadAttemptOutcome> {
   if (isAuthRevokedStatus(res.status, res.code)) {
     const msg = res.error || REVOKED_DEVICE_ERROR;
-    await markPhotoUploadFailed(photoId, msg, serverUploadId);
+    await updatePhotoStatus(photoId, 'FAILED', {
+      serverUploadId,
+      errorMessage: msg,
+    });
     await clearDeviceToken();
     await updateSettings({
       isPaired: false,
@@ -228,8 +231,12 @@ async function handleUploadStepFailure(
     return { stopBatch: false, networkFailed: true, photo: currentPhoto };
   }
 
-  await markPhotoUploadFailed(photoId, res.error, serverUploadId);
   if (isNetworkErr) {
+    await updatePhotoStatus(photoId, 'FAILED', {
+      serverUploadId,
+      errorMessage: res.error,
+      incrementRetry: true,
+    });
     await updateSettings({
       lastConnectionStatus: 'Not Connected',
       lastConnectionError: res.error,
@@ -237,6 +244,7 @@ async function handleUploadStepFailure(
     return { stopBatch: true, networkFailed: true, failed: true };
   }
 
+  await markPhotoUploadFailed(photoId, res.error, serverUploadId);
   return { stopBatch: false, failed: true };
 }
 

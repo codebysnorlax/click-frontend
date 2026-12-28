@@ -44,6 +44,7 @@ export interface AppSettings {
   serverApiVersion: string;
   deviceId: string;
   deviceName: string;
+  deviceNameDirty: boolean;
   isPaired: boolean;
   isRegistered: boolean;
   allowWifi: boolean;
@@ -85,12 +86,15 @@ export interface PairDeviceRequest {
   serverUrl: string;
   pairingCode: string;
   deviceName: string;
+  deviceUid?: string;
 }
 
 export interface PairDeviceResponse {
   deviceId: string;
   serverId: string;
   deviceToken: string;
+  storageDir?: string;
+  reconnected?: boolean;
   serverName?: string;
   serverVersion?: string;
   apiVersion?: string;
@@ -100,6 +104,7 @@ export interface PairDeviceResponse {
 export interface DeviceMeResponse {
   deviceId: string;
   deviceName: string;
+  storageDir?: string;
   serverId: string;
   serverName?: string;
   registered: boolean;

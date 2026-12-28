@@ -23,6 +23,7 @@ import {
   clearDeviceToken,
   getCustomHeaders,
   getDeviceMe,
+  getDeviceToken,
   isAuthRevokedStatus,
   normalizeServerUrl,
   pairDevice,
@@ -31,6 +32,7 @@ import {
   rotateDeviceToken,
   setCustomHeaders,
   unpairDevice,
+  updateDeviceName,
 } from '../services/apiClient';
 import {
   computeSha256,
@@ -63,6 +65,7 @@ const INITIAL_SETTINGS: AppSettings = {
   serverApiVersion: '',
   deviceId: '',
   deviceName: Device.deviceName || Device.modelName || 'Android Device',
+  deviceNameDirty: false,
   isPaired: false,
   isRegistered: false,
   allowWifi: true,
@@ -127,6 +130,9 @@ interface AppStateContextValue {
   updateAppSettings: (partial: Partial<AppSettings>) => Promise<void>;
   saveCustomHeaders: (headers: CustomHeader[]) => Promise<CustomHeader[]>;
   saveServerUrl: (rawServerUrl: string) => Promise<void>;
+  renameDevice: (
+    nextName: string
+  ) => Promise<{ ok: boolean; synced: boolean; message: string }>;
   testServerConnection: () => Promise<{ ok: boolean; message: string }>;
   pairWithServer: (
     serverUrl: string,
@@ -168,6 +174,8 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [isRotatingToken, setIsRotatingToken] = useState(false);
   const isMountedRef = useRef(true);
   const uploadSuccessSeqRef = useRef(uploadSuccessSeq);
+  const healthEpochRef = useRef(0);
+  const triggerHealthPollRef = useRef<(() => void) | null>(null);
 
   const registerHealthMonitor = useCallback((source: 'camera' | 'settings') => {
     setHealthObserverCounts((prev) => ({
@@ -205,6 +213,9 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     if (!nextSettings.isPaired) {
       setServerPingMs(null);
       setIsServerLive(null);
+    } else if (nextSettings.lastConnectionStatus === 'Not Connected') {
+      setServerPingMs(null);
+      setIsServerLive(false);
     } else if (
       hadNewSessionUpload &&
       Boolean(normalizeServerUrl(nextSettings.serverUrl)) &&
@@ -217,7 +228,21 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const applyRevokedState = useCallback(
     async (errorMessage?: string): Promise<void> => {
       const message = errorMessage || REVOKED_DEVICE_ERROR;
+      healthEpochRef.current += 1;
       syncScheduler.cancelRetries();
+      connectionStatusRef.current = 'Not Connected';
+      connectionErrorRef.current = message;
+      if (isMountedRef.current) {
+        setServerPingMs(null);
+        setIsServerLive(null);
+        setSettings((prev) => ({
+          ...prev,
+          isPaired: false,
+          isRegistered: false,
+          lastConnectionStatus: 'Not Connected',
+          lastConnectionError: message,
+        }));
+      }
       await clearDeviceToken();
       await updateSettings({
         isPaired: false,
@@ -225,10 +250,6 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         lastConnectionStatus: 'Not Connected',
         lastConnectionError: message,
       });
-      if (isMountedRef.current) {
-        setServerPingMs(null);
-        setIsServerLive(null);
-      }
       await refreshAll();
     },
     [refreshAll]
@@ -272,8 +293,39 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     });
 
     const networkSub = Network.addNetworkStateListener((netState) => {
+      if (netState.isConnected === false) {
+        healthEpochRef.current += 1;
+        syncScheduler.cancelRetries();
+        const message = "Can't reach the server. Check your connection.";
+        connectionStatusRef.current = 'Not Connected';
+        connectionErrorRef.current = message;
+        if (isMountedRef.current) {
+          setServerPingMs(null);
+          setIsServerLive(false);
+          setSettings((prev) =>
+            prev.isPaired
+              ? {
+                  ...prev,
+                  lastConnectionStatus: 'Not Connected',
+                  lastConnectionError: message,
+                }
+              : prev
+          );
+        }
+        void getSettings().then((current) => {
+          if (!current.isPaired) return;
+          return updateSettings({
+            lastConnectionStatus: 'Not Connected',
+            lastConnectionError: message,
+          }).then(() => refreshAll());
+        });
+        return;
+      }
       if (netState.isConnected) {
-        void refreshAll().then(() => syncScheduler.enqueueSync());
+        void refreshAll().then(() => {
+          triggerHealthPollRef.current?.();
+          void syncScheduler.enqueueSync();
+        });
       }
     });
 
@@ -333,6 +385,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           serverVersion: '',
           serverApiVersion: '',
           deviceId: '',
+          deviceNameDirty: false,
           isPaired: false,
           isRegistered: false,
           lastConnectionStatus: 'Not Connected',
@@ -351,6 +404,71 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     [refreshAll]
   );
 
+  const renameDevice = useCallback(
+    async (
+      nextName: string
+    ): Promise<{ ok: boolean; synced: boolean; message: string }> => {
+      const trimmed = nextName.trim().slice(0, 80);
+      if (!trimmed) {
+        return { ok: false, synced: false, message: 'Device name cannot be empty.' };
+      }
+
+      const current = await getSettings();
+      const normalized = normalizeServerUrl(current.serverUrl);
+      if (!current.isPaired || !normalized) {
+        await updateSettings({ deviceName: trimmed, deviceNameDirty: false });
+        await refreshAll();
+        return { ok: true, synced: false, message: 'Device name saved.' };
+      }
+
+      await updateSettings({ deviceName: trimmed, deviceNameDirty: true });
+      await refreshAll();
+
+      const res = await updateDeviceName(normalized, trimmed, current.fallbackServerUrl);
+      if (res.ok) {
+        await updateSettings({
+          deviceName: res.data.deviceName || trimmed,
+          deviceNameDirty: false,
+          isRegistered: true,
+          lastConnectionStatus: 'Connected',
+          lastConnectionError: null,
+          lastServerConnectionAt: Date.now(),
+        });
+        await refreshAll();
+        return { ok: true, synced: true, message: 'Device name updated on server.' };
+      }
+
+      if (isAuthRevokedStatus(res.status, res.code)) {
+        const message = res.error || REVOKED_DEVICE_ERROR;
+        await applyRevokedState(message);
+        return { ok: false, synced: false, message };
+      }
+
+      if (res.code === 'NETWORK' || res.code === 'TIMEOUT') {
+        return {
+          ok: true,
+          synced: false,
+          message: 'Saved locally. Will sync to server when connected.',
+        };
+      }
+
+      if (res.code === 'HTTP' && (res.status === 404 || res.status === 405)) {
+        return {
+          ok: true,
+          synced: false,
+          message: 'Saved locally. Server does not support remote device rename yet.',
+        };
+      }
+
+      return {
+        ok: false,
+        synced: false,
+        message: res.error || 'Saved locally, but server rejected the rename.',
+      };
+    },
+    [applyRevokedState, refreshAll]
+  );
+
   const testServerConnection = useCallback(async (): Promise<{ ok: boolean; message: string }> => {
     setIsTestingConnection(true);
     try {
@@ -366,7 +484,41 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         return { ok: false, message };
       }
 
-      const res = await getDeviceMe(normalized, current.fallbackServerUrl);
+      let nameDirty = current.deviceNameDirty;
+      let syncedName = current.deviceName;
+      let res = null;
+
+      if (nameDirty) {
+        const renameRes = await updateDeviceName(
+          normalized,
+          current.deviceName,
+          current.fallbackServerUrl
+        );
+        if (renameRes.ok) {
+          res = renameRes;
+          nameDirty = false;
+          syncedName = renameRes.data.deviceName || current.deviceName;
+        } else if (isAuthRevokedStatus(renameRes.status, renameRes.code)) {
+          const message = renameRes.error || REVOKED_DEVICE_ERROR;
+          await applyRevokedState(message);
+          return { ok: false, message };
+        } else if (renameRes.code === 'NETWORK' || renameRes.code === 'TIMEOUT') {
+          if (isMountedRef.current) {
+            setIsServerLive(false);
+            setServerPingMs(null);
+          }
+          await updateSettings({
+            lastConnectionStatus: 'Not Connected',
+            lastConnectionError: renameRes.error,
+          });
+          await refreshAll();
+          return { ok: false, message: renameRes.error };
+        }
+      }
+
+      if (!res) {
+        res = await getDeviceMe(normalized, current.fallbackServerUrl);
+      }
       if (!res.ok) {
         if (isAuthRevokedStatus(res.status, res.code)) {
           const message = res.error || REVOKED_DEVICE_ERROR;
@@ -399,7 +551,8 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         serverVersion: res.data.serverVersion ?? current.serverVersion,
         serverApiVersion: res.data.apiVersion ?? current.serverApiVersion,
         deviceId: res.data.deviceId || current.deviceId,
-        deviceName: res.data.deviceName || current.deviceName,
+        deviceName: nameDirty ? syncedName : res.data.deviceName || syncedName,
+        deviceNameDirty: nameDirty,
         isPaired: true,
         isRegistered: res.data.registered,
         lastConnectionStatus: 'Connected',
@@ -454,6 +607,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           serverApiVersion: res.data.apiVersion ?? '',
           deviceId: res.data.deviceId,
           deviceName: deviceName.trim() || current.deviceName || settings.deviceName,
+          deviceNameDirty: false,
           isPaired: true,
           isRegistered: true,
           lastConnectionStatus: 'Connected',
@@ -503,15 +657,30 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, [applyRevokedState, refreshAll]);
 
   const disconnectServer = useCallback(async (): Promise<void> => {
+    healthEpochRef.current += 1;
     syncScheduler.cancelRetries();
-    const current = await getSettings();
-    if (current.isPaired && normalizeServerUrl(current.serverUrl)) {
-      try {
-        await unpairDevice(current.serverUrl, current.fallbackServerUrl);
-      } catch {
-        // Best-effort unpair; never block local disconnect when server is offline.
-      }
+    connectionStatusRef.current = 'Not Connected';
+    connectionErrorRef.current = null;
+    if (isMountedRef.current) {
+      setServerPingMs(null);
+      setIsServerLive(null);
+      setSettings((prev) => ({
+        ...prev,
+        serverUrl: '',
+        fallbackServerUrl: '',
+        serverId: '',
+        serverVersion: '',
+        serverApiVersion: '',
+        deviceId: '',
+        deviceNameDirty: false,
+        isPaired: false,
+        isRegistered: false,
+        lastServerConnectionAt: null,
+        lastConnectionStatus: 'Not Connected',
+        lastConnectionError: null,
+      }));
     }
+    const [current, token] = await Promise.all([getSettings(), getDeviceToken()]);
     await clearDeviceToken();
     await updateSettings({
       serverUrl: '',
@@ -520,17 +689,21 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       serverVersion: '',
       serverApiVersion: '',
       deviceId: '',
+      deviceNameDirty: false,
       isPaired: false,
       isRegistered: false,
       lastServerConnectionAt: null,
       lastConnectionStatus: 'Not Connected',
       lastConnectionError: null,
     });
-    if (isMountedRef.current) {
-      setServerPingMs(null);
-      setIsServerLive(null);
-    }
     await refreshAll();
+    if (current.isPaired && normalizeServerUrl(current.serverUrl) && token) {
+      void unpairDevice(current.serverUrl, current.fallbackServerUrl, token).catch(
+        () => {
+          // Best-effort unpair; never block or delay local disconnect.
+        }
+      );
+    }
   }, [refreshAll]);
 
   const acceptCapturedPhoto = useCallback(
@@ -628,106 +801,215 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const connectionStatusRef = useRef(settings.lastConnectionStatus);
   const connectionErrorRef = useRef(settings.lastConnectionError);
+  const deviceNameRef = useRef(settings.deviceName);
+  const deviceNameDirtyRef = useRef(settings.deviceNameDirty);
 
   useEffect(() => {
     connectionStatusRef.current = settings.lastConnectionStatus;
     connectionErrorRef.current = settings.lastConnectionError;
-  }, [settings.lastConnectionStatus, settings.lastConnectionError]);
+    deviceNameRef.current = settings.deviceName;
+    deviceNameDirtyRef.current = settings.deviceNameDirty;
+  }, [
+    settings.deviceName,
+    settings.deviceNameDirty,
+    settings.lastConnectionError,
+    settings.lastConnectionStatus,
+  ]);
 
   const activeHealthObserverCount =
     healthObserverCounts.camera + healthObserverCounts.settings;
-  const healthPollIntervalMs = healthObserverCounts.settings > 0 ? 3000 : 5000;
+  const healthPollIntervalMs = 1500;
 
   useEffect(() => {
     const primaryUrl = normalizeServerUrl(settings.serverUrl);
     if (!isHydrated || !settings.isPaired || !primaryUrl) {
+      triggerHealthPollRef.current = null;
       setServerPingMs(null);
       setIsServerLive(null);
       return;
     }
 
     if (!isAppActive || activeHealthObserverCount === 0) {
+      triggerHealthPollRef.current = null;
       return;
     }
 
     let cancelled = false;
     let timerId: ReturnType<typeof setTimeout> | null = null;
+    let pollInFlight = false;
+    let attemptedDirtyNameSync = false;
+
+    const scheduleNextPoll = () => {
+      if (cancelled) return;
+      if (timerId) {
+        clearTimeout(timerId);
+      }
+      timerId = setTimeout(() => {
+        timerId = null;
+        void runHealthPoll();
+      }, healthPollIntervalMs);
+    };
 
     const runHealthPoll = async () => {
-      if (cancelled) return;
-      const result = await pingServerHealth(
-        settings.serverUrl,
-        settings.fallbackServerUrl,
-        2500
-      );
-      if (cancelled || !isMountedRef.current) return;
+      if (cancelled || pollInFlight) return;
+      pollInFlight = true;
+      if (timerId) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+      const epoch = healthEpochRef.current;
 
-      if (result.ok) {
-        setIsServerLive(true);
-        setServerPingMs(result.pingMs);
-        if (connectionStatusRef.current !== 'Connected') {
-          connectionStatusRef.current = 'Connected';
-          connectionErrorRef.current = null;
-          const now = Date.now();
-          await updateSettings({
-            isRegistered: true,
-            ...(result.serverVersion ? { serverVersion: result.serverVersion } : {}),
-            ...(result.apiVersion ? { serverApiVersion: result.apiVersion } : {}),
-            lastConnectionStatus: 'Connected',
-            lastConnectionError: null,
-            lastServerConnectionAt: now,
-          });
-          if (!cancelled && isMountedRef.current) {
-            setSettings((prev) => ({
-              ...prev,
-              isRegistered: true,
-              ...(result.serverVersion ? { serverVersion: result.serverVersion } : {}),
-              ...(result.apiVersion ? { serverApiVersion: result.apiVersion } : {}),
-              lastConnectionStatus: 'Connected',
-              lastConnectionError: null,
-              lastServerConnectionAt: now,
-            }));
-            void syncScheduler.enqueueSync();
-          }
-        }
-      } else if (result.revoked) {
-        await applyRevokedState(result.error);
-        return;
-      } else {
-        setIsServerLive(false);
-        setServerPingMs(null);
-        const nextError =
-          result.error || "Can't reach the server. Check your connection.";
+      try {
+        const result = await pingServerHealth(
+          settings.serverUrl,
+          settings.fallbackServerUrl,
+          1800
+        );
         if (
-          connectionStatusRef.current !== 'Not Connected' ||
-          connectionErrorRef.current !== nextError
+          cancelled ||
+          !isMountedRef.current ||
+          epoch !== healthEpochRef.current
         ) {
-          connectionStatusRef.current = 'Not Connected';
-          connectionErrorRef.current = nextError;
-          await updateSettings({
-            lastConnectionStatus: 'Not Connected',
-            lastConnectionError: nextError,
-          });
-          if (!cancelled && isMountedRef.current) {
-            setSettings((prev) => ({
-              ...prev,
+          return;
+        }
+
+        if (result.ok) {
+          setIsServerLive(true);
+          setServerPingMs(result.pingMs);
+
+          let syncedDeviceName: string | undefined;
+          let clearedDirty = false;
+          if (deviceNameDirtyRef.current && !attemptedDirtyNameSync) {
+            attemptedDirtyNameSync = true;
+            const renameRes = await updateDeviceName(
+              settings.serverUrl,
+              deviceNameRef.current,
+              settings.fallbackServerUrl
+            );
+            if (
+              cancelled ||
+              !isMountedRef.current ||
+              epoch !== healthEpochRef.current
+            ) {
+              return;
+            }
+            if (renameRes.ok) {
+              syncedDeviceName =
+                renameRes.data.deviceName || deviceNameRef.current;
+              deviceNameRef.current = syncedDeviceName;
+              deviceNameDirtyRef.current = false;
+              clearedDirty = true;
+            } else if (isAuthRevokedStatus(renameRes.status, renameRes.code)) {
+              await applyRevokedState(renameRes.error);
+              return;
+            }
+          } else if (
+            !deviceNameDirtyRef.current &&
+            result.deviceName &&
+            result.deviceName !== deviceNameRef.current
+          ) {
+            syncedDeviceName = result.deviceName;
+            deviceNameRef.current = syncedDeviceName;
+          }
+
+          const becameConnected = connectionStatusRef.current !== 'Connected';
+          if (
+            becameConnected ||
+            syncedDeviceName !== undefined ||
+            clearedDirty
+          ) {
+            connectionStatusRef.current = 'Connected';
+            connectionErrorRef.current = null;
+            const now = Date.now();
+            const patch: Partial<AppSettings> = {
+              ...(syncedDeviceName !== undefined
+                ? { deviceName: syncedDeviceName }
+                : {}),
+              ...(clearedDirty ? { deviceNameDirty: false } : {}),
+              ...(becameConnected
+                ? {
+                    isRegistered: true,
+                    ...(result.serverVersion
+                      ? { serverVersion: result.serverVersion }
+                      : {}),
+                    ...(result.apiVersion
+                      ? { serverApiVersion: result.apiVersion }
+                      : {}),
+                    lastConnectionStatus: 'Connected' as const,
+                    lastConnectionError: null,
+                    lastServerConnectionAt: now,
+                  }
+                : {}),
+            };
+            await updateSettings(patch);
+            if (
+              !cancelled &&
+              isMountedRef.current &&
+              epoch === healthEpochRef.current
+            ) {
+              setSettings((prev) => ({
+                ...prev,
+                ...patch,
+              }));
+              if (becameConnected) {
+                void syncScheduler.enqueueSync();
+              }
+            }
+          }
+        } else if (result.revoked) {
+          await applyRevokedState(result.error);
+          return;
+        } else {
+          attemptedDirtyNameSync = false;
+          setIsServerLive(false);
+          setServerPingMs(null);
+          const nextError =
+            result.error || "Can't reach the server. Check your connection.";
+          if (
+            connectionStatusRef.current !== 'Not Connected' ||
+            connectionErrorRef.current !== nextError
+          ) {
+            connectionStatusRef.current = 'Not Connected';
+            connectionErrorRef.current = nextError;
+            await updateSettings({
               lastConnectionStatus: 'Not Connected',
               lastConnectionError: nextError,
-            }));
+            });
+            if (
+              !cancelled &&
+              isMountedRef.current &&
+              epoch === healthEpochRef.current
+            ) {
+              setSettings((prev) => ({
+                ...prev,
+                lastConnectionStatus: 'Not Connected',
+                lastConnectionError: nextError,
+              }));
+            }
           }
         }
+      } finally {
+        pollInFlight = false;
       }
 
-      if (!cancelled) {
-        timerId = setTimeout(() => {
-          void runHealthPoll();
-        }, healthPollIntervalMs);
+      if (!cancelled && epoch === healthEpochRef.current) {
+        scheduleNextPoll();
       }
+    };
+
+    triggerHealthPollRef.current = () => {
+      if (cancelled) return;
+      if (timerId) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+      void runHealthPoll();
     };
 
     void runHealthPoll();
     return () => {
       cancelled = true;
+      triggerHealthPollRef.current = null;
       if (timerId) {
         clearTimeout(timerId);
       }
@@ -824,7 +1106,15 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         };
       }
 
-      const nextDotState: StatusDotState = settings.autoSync ? 'blue' : 'green';
+      if (syncStats.waitingCount > 0 && settings.autoSync) {
+        const failedPart =
+          syncStats.failedCount > 0 ? `, ${syncStats.failedCount} failed` : '';
+        return {
+          statusDotState: 'blue',
+          statusSummaryText: `${photoLabel(syncStats.waitingCount)} waiting to upload${failedPart}.`,
+        };
+      }
+
       if (syncStats.failedCount > 0) {
         const uploadWord = syncStats.failedCount === 1 ? 'upload' : 'uploads';
         const waitingPart =
@@ -833,15 +1123,14 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           ? 'Will retry automatically.'
           : 'Auto-sync is off.';
         return {
-          statusDotState: nextDotState,
+          statusDotState: 'error',
           statusSummaryText: `${syncStats.failedCount} ${uploadWord} failed${waitingPart}. ${retryNote}`,
         };
       }
+
       return {
-        statusDotState: nextDotState,
-        statusSummaryText: settings.autoSync
-          ? `${photoLabel(pendingTotal)} waiting to upload.`
-          : `${photoLabel(pendingTotal)} waiting. Auto-sync is off.`,
+        statusDotState: 'green',
+        statusSummaryText: `${photoLabel(pendingTotal)} waiting. Auto-sync is off.`,
       };
     }
 
@@ -884,6 +1173,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       updateAppSettings,
       saveCustomHeaders,
       saveServerUrl,
+      renameDevice,
       testServerConnection,
       pairWithServer,
       rotateToken,
@@ -915,6 +1205,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       updateAppSettings,
       saveCustomHeaders,
       saveServerUrl,
+      renameDevice,
       testServerConnection,
       pairWithServer,
       rotateToken,

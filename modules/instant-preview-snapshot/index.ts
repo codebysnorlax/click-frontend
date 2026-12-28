@@ -9,6 +9,7 @@ export interface PreviewSnapshotResult {
 interface InstantPreviewSnapshotNativeModule {
   capturePreviewAsync(viewTag?: number): Promise<PreviewSnapshotResult | null>;
   flipJpegHorizontalAsync(sourceUri: string, destUri: string): Promise<string>;
+  getDeviceUidAsync?(): Promise<string | null>;
 }
 
 const NativeModule =
@@ -18,6 +19,17 @@ const NativeModule =
 
 export function isInstantPreviewAvailable(): boolean {
   return NativeModule !== null;
+}
+
+export async function getDeviceUidAsync(): Promise<string | null> {
+  if (!NativeModule?.getDeviceUidAsync) {
+    return null;
+  }
+  try {
+    return await NativeModule.getDeviceUidAsync();
+  } catch {
+    return null;
+  }
 }
 
 export async function capturePreviewAsync(
