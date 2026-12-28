@@ -28,7 +28,7 @@ import { Feather, Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { AmbientCanvas, type BlurTargetRef } from '../components/AmbientCanvas';
+import { AmbientCanvas } from '../components/AmbientCanvas';
 import { GlassButton } from '../components/GlassButton';
 import { GlassCard } from '../components/GlassCard';
 import {
@@ -42,7 +42,6 @@ import { useAppState } from '../context/AppStateContext';
 import { isReservedHeaderName, normalizeServerUrl } from '../services/apiClient';
 import { formatBytes, requestGalleryWritePermission } from '../services/storageService';
 import {
-  blurTokens,
   brandColors,
   getTheme,
   radii,
@@ -91,7 +90,6 @@ interface GlassSegmentedControlProps<T extends number> {
   selectedValue: T;
   onSelect: (value: T) => void;
   themeMode: ThemeMode;
-  blurTarget: BlurTargetRef;
   compact?: boolean;
 }
 
@@ -100,7 +98,6 @@ function GlassSegmentedControl<T extends number>({
   selectedValue,
   onSelect,
   themeMode,
-  blurTarget,
   compact = false,
 }: GlassSegmentedControlProps<T>) {
   const theme = getTheme(themeMode);
@@ -150,30 +147,22 @@ function GlassSegmentedControl<T extends number>({
         styles.segmentedTrack,
         {
           backgroundColor: isDark
-            ? 'rgba(255, 255, 255, 0.04)'
-            : 'rgba(255, 255, 255, 0.28)',
+            ? 'rgba(255, 255, 255, 0.06)'
+            : 'rgba(255, 255, 255, 0.56)',
           borderColor: isDark
             ? 'rgba(255, 255, 255, 0.16)'
-            : 'rgba(20, 24, 28, 0.10)',
+            : 'rgba(20, 24, 28, 0.12)',
         },
       ]}
     >
-      <BlurView
-        blurTarget={blurTarget}
-        blurMethod="dimezisBlurView"
-        tint={isDark ? 'systemUltraThinMaterialDark' : 'default'}
-        intensity={blurTokens.controlIntensity}
-        blurReductionFactor={3}
-        style={[StyleSheet.absoluteFill, { borderRadius: radii.full }]}
-      />
       <View
         pointerEvents="none"
         style={[
           styles.segmentedTopRim,
           {
             backgroundColor: isDark
-              ? 'rgba(255, 255, 255, 0.22)'
-              : 'rgba(255, 255, 255, 0.85)',
+              ? 'rgba(255, 255, 255, 0.24)'
+              : 'rgba(255, 255, 255, 0.88)',
           },
         ]}
       />
@@ -203,28 +192,20 @@ function GlassSegmentedControl<T extends number>({
               thumbAnimatedStyle,
               {
                 backgroundColor: isDark
-                  ? 'rgba(137, 196, 165, 0.14)'
-                  : 'rgba(255, 255, 255, 0.56)',
+                  ? 'rgba(78, 159, 118, 0.22)'
+                  : 'rgba(255, 255, 255, 0.82)',
                 borderColor: isDark
-                  ? 'rgba(166, 224, 194, 0.38)'
-                  : 'rgba(47, 107, 80, 0.26)',
+                  ? 'rgba(137, 196, 165, 0.44)'
+                  : 'rgba(47, 107, 80, 0.30)',
               },
             ]}
           >
-            <BlurView
-              blurTarget={blurTarget}
-              blurMethod="dimezisBlurView"
-              tint={isDark ? 'systemUltraThinMaterialDark' : 'default'}
-              intensity={blurTokens.modalIntensity}
-              blurReductionFactor={3}
-              style={[StyleSheet.absoluteFill, { borderRadius: radii.full }]}
-            />
             {!isDark && (
               <View
                 pointerEvents="none"
                 style={[
                   StyleSheet.absoluteFill,
-                  { backgroundColor: 'rgba(78, 159, 118, 0.08)' },
+                  { backgroundColor: 'rgba(78, 159, 118, 0.10)' },
                 ]}
               />
             )}
@@ -234,8 +215,8 @@ function GlassSegmentedControl<T extends number>({
                 styles.segmentedThumbSheen,
                 {
                   backgroundColor: isDark
-                    ? 'rgba(255, 255, 255, 0.09)'
-                    : 'rgba(255, 255, 255, 0.42)',
+                    ? 'rgba(255, 255, 255, 0.10)'
+                    : 'rgba(255, 255, 255, 0.45)',
                 },
               ]}
             />
@@ -457,7 +438,6 @@ const CollapsibleSection: React.FC<CollapsibleSectionProps> = ({
 export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
   const insets = useSafeAreaInsets();
   const blurTargetRef = useRef<React.ComponentRef<typeof View> | null>(null);
-  const ambientBlurTargetRef = useRef<React.ComponentRef<typeof View> | null>(null);
 
   const {
     settings,
@@ -840,14 +820,14 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
 
   return (
     <View style={styles.root}>
-      <BlurTargetView ref={blurTargetRef} style={styles.root}>
-        <BlurTargetView
-          ref={ambientBlurTargetRef}
-          pointerEvents="none"
-          style={StyleSheet.absoluteFill}
-        >
+      <BlurTargetView
+        ref={blurTargetRef}
+        collapsable={false}
+        style={styles.root}
+      >
+        <View pointerEvents="none" style={StyleSheet.absoluteFill}>
           <AmbientCanvas themeMode={settings.theme} />
-        </BlurTargetView>
+        </View>
 
         <Animated.View
           style={[styles.pullContainer, pullAnimatedStyle]}
@@ -1137,7 +1117,6 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
                     void updateAppSettings({ uploadTimeoutSeconds: val });
                   }}
                   themeMode={settings.theme}
-                  blurTarget={ambientBlurTargetRef}
                 />
               </View>
 
@@ -1656,7 +1635,6 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
                     void updateAppSettings({ cacheRetentionMinutes: val });
                   }}
                   themeMode={settings.theme}
-                  blurTarget={ambientBlurTargetRef}
                   compact
                 />
                 <Text style={[typography.bodySm, { color: theme.onSurfaceVariant }]}>
@@ -1759,9 +1737,9 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
           <BlurView
             blurTarget={blurTargetRef}
             blurMethod="dimezisBlurView"
-            tint={theme.glassTint}
-            intensity={68}
-            blurReductionFactor={3}
+            tint="default"
+            intensity={72}
+            blurReductionFactor={2}
             style={StyleSheet.absoluteFill}
           />
           <Pressable
@@ -1776,7 +1754,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
               StyleSheet.absoluteFill,
               {
                 backgroundColor: isDark
-                  ? 'rgba(6, 9, 13, 0.72)'
+                  ? 'rgba(6, 9, 13, 0.42)'
                   : 'rgba(20, 24, 28, 0.42)',
               },
             ]}
@@ -1786,16 +1764,8 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
             themeMode={settings.theme}
             blurTarget={blurTargetRef}
             variant="modal"
-            intensity={64}
             borderRadius={radii.md}
-            style={[
-              styles.removeModalCard,
-              {
-                backgroundColor: isDark
-                  ? 'rgba(14, 19, 28, 0.88)'
-                  : 'rgba(245, 247, 246, 0.93)',
-              },
-            ]}
+            style={styles.removeModalCard}
             contentStyle={styles.removeModalContent}
           >
             <View style={styles.removeModalHeader}>

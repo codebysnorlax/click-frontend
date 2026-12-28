@@ -75,8 +75,8 @@ export const darkPalette: ThemePalette = {
   glassTint: 'dark',
   glassSurface: 'rgba(255, 255, 255, 0.08)',
   glassSurfacePressed: 'rgba(255, 255, 255, 0.15)',
-  glassModalSurface: 'rgba(16, 21, 30, 0.86)',
-  glassBackdropScrim: 'rgba(6, 9, 13, 0.62)',
+  glassModalSurface: 'rgba(16, 21, 30, 0.58)',
+  glassBackdropScrim: 'rgba(6, 9, 13, 0.42)',
   glassPrimarySurface: 'rgba(78, 159, 118, 0.34)',
   glassPrimaryBorder: 'rgba(137, 196, 165, 0.42)',
   glassDangerSurface: 'rgba(194, 109, 109, 0.24)',
@@ -274,8 +274,8 @@ export const motion = {
 
 export const blurTokens = {
   controlIntensity: 28,
-  surfaceIntensity: 24,
-  modalIntensity: 36,
+  surfaceIntensity: 44,
+  modalIntensity: 64,
   backdropScrimBlurRadius: 24,
 } as const;
 

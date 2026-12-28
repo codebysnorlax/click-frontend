@@ -281,9 +281,9 @@ export const PairServerModal: React.FC<PairServerModalProps> = ({
       <BlurView
         blurTarget={blurTarget}
         blurMethod="dimezisBlurView"
-        tint={theme.glassTint}
-        intensity={68}
-        blurReductionFactor={3}
+        tint="default"
+        intensity={72}
+        blurReductionFactor={2}
         style={StyleSheet.absoluteFill}
       />
       <Pressable
@@ -297,7 +297,7 @@ export const PairServerModal: React.FC<PairServerModalProps> = ({
           {
             backgroundColor:
               themeMode === 'dark'
-                ? 'rgba(6, 9, 13, 0.72)'
+                ? 'rgba(6, 9, 13, 0.42)'
                 : 'rgba(20, 24, 28, 0.42)',
           },
         ]}
@@ -318,17 +318,8 @@ export const PairServerModal: React.FC<PairServerModalProps> = ({
             themeMode={themeMode}
             blurTarget={blurTarget}
             variant="modal"
-            intensity={64}
             borderRadius={radii.md}
-            style={[
-              styles.modalCard,
-              {
-                backgroundColor:
-                  themeMode === 'dark'
-                    ? 'rgba(14, 19, 28, 0.88)'
-                    : 'rgba(245, 247, 246, 0.93)',
-              },
-            ]}
+            style={styles.modalCard}
             contentStyle={styles.modalContent}
           >
             {/* Header */}

@@ -1,5 +1,5 @@
 import React from 'react';
-import { StyleProp, StyleSheet, View, ViewStyle } from 'react-native';
+import { Platform, StyleProp, StyleSheet, View, ViewStyle } from 'react-native';
 import { BlurView } from 'expo-blur';
 import { blurTokens, getTheme, radii, ThemeMode } from '../theme/tokens';
 import type { BlurTargetRef } from './AmbientCanvas';
@@ -52,6 +52,7 @@ export const GlassCard: React.FC<GlassCardProps> = ({
           blurMethod="dimezisBlurView"
           tint={theme.glassTint}
           intensity={resolvedIntensity}
+          blurReductionFactor={Platform.OS === 'android' ? 2 : undefined}
           style={StyleSheet.absoluteFill}
         />
       ) : null}
