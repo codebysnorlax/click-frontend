@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  BackHandler,
   Image,
   LayoutChangeEvent,
   Linking,
@@ -27,8 +28,9 @@ import { Feather, Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { AmbientCanvas } from '../components/AmbientCanvas';
+import { AmbientCanvas, type BlurTargetRef } from '../components/AmbientCanvas';
 import { GlassButton } from '../components/GlassButton';
+import { GlassCard } from '../components/GlassCard';
 import { GlassToggle } from '../components/GlassToggle';
 import { PairServerModal } from '../components/PairServerModal';
 import { useAppState } from '../context/AppStateContext';
@@ -41,9 +43,11 @@ import {
   radii,
   spacing,
   tabularNumsStyle,
+  ThemeMode,
   typography,
 } from '../theme/tokens';
 import type {
+  CacheRetentionMinutes,
   RootStackParamList,
   UploadTimeoutSeconds,
 } from '../types/click';
@@ -67,6 +71,239 @@ const UPLOAD_TIMEOUT_OPTIONS: { label: string; value: UploadTimeoutSeconds }[] =
   { label: '60s', value: 60 },
   { label: '120s', value: 120 },
 ];
+
+const CACHE_RETENTION_OPTIONS: { label: string; value: CacheRetentionMinutes }[] = [
+  { label: '15m', value: 15 },
+  { label: '30m', value: 30 },
+  { label: '1h', value: 60 },
+  { label: '2h', value: 120 },
+  { label: '3h', value: 180 },
+  { label: 'Never', value: 0 },
+];
+
+interface GlassSegmentedControlProps<T extends number> {
+  options: { label: string; value: T }[];
+  selectedValue: T;
+  onSelect: (value: T) => void;
+  themeMode: ThemeMode;
+  blurTarget: BlurTargetRef;
+  compact?: boolean;
+}
+
+function GlassSegmentedControl<T extends number>({
+  options,
+  selectedValue,
+  onSelect,
+  themeMode,
+  blurTarget,
+  compact = false,
+}: GlassSegmentedControlProps<T>) {
+  const theme = getTheme(themeMode);
+  const isDark = themeMode === 'dark';
+  const activeIndex = Math.max(
+    0,
+    options.findIndex((opt) => opt.value === selectedValue)
+  );
+  const [innerWidth, setInnerWidth] = useState(0);
+  const pillIndex = useSharedValue(activeIndex);
+  const pillWidth = useSharedValue(0);
+  const measuredRef = useRef(false);
+
+  useEffect(() => {
+    pillIndex.value = withSpring(activeIndex, {
+      damping: 20,
+      stiffness: 240,
+      mass: 0.75,
+    });
+  }, [activeIndex, pillIndex]);
+
+  const thumbAnimatedStyle = useAnimatedStyle(() => {
+    const w = pillWidth.value;
+    return {
+      width: w,
+      transform: [{ translateX: pillIndex.value * w }],
+    };
+  });
+
+  const handleTrackLayout = useCallback(
+    (width: number) => {
+      if (width <= 0) return;
+      const w = width / options.length;
+      if (!measuredRef.current) {
+        measuredRef.current = true;
+        pillIndex.value = activeIndex;
+      }
+      pillWidth.value = w;
+      setInnerWidth(width);
+    },
+    [activeIndex, options.length, pillIndex, pillWidth]
+  );
+
+  return (
+    <View
+      style={[
+        styles.segmentedTrack,
+        {
+          backgroundColor: isDark
+            ? 'rgba(255, 255, 255, 0.04)'
+            : 'rgba(255, 255, 255, 0.28)',
+          borderColor: isDark
+            ? 'rgba(255, 255, 255, 0.16)'
+            : 'rgba(20, 24, 28, 0.10)',
+        },
+      ]}
+    >
+      <BlurView
+        blurTarget={blurTarget}
+        blurMethod="dimezisBlurView"
+        tint={isDark ? 'systemUltraThinMaterialDark' : 'default'}
+        intensity={blurTokens.controlIntensity}
+        blurReductionFactor={3}
+        style={[StyleSheet.absoluteFill, { borderRadius: radii.full }]}
+      />
+      <View
+        pointerEvents="none"
+        style={[
+          styles.segmentedTopRim,
+          {
+            backgroundColor: isDark
+              ? 'rgba(255, 255, 255, 0.22)'
+              : 'rgba(255, 255, 255, 0.85)',
+          },
+        ]}
+      />
+      <View
+        pointerEvents="none"
+        style={[
+          styles.segmentedBottomRim,
+          {
+            backgroundColor: isDark
+              ? 'rgba(255, 255, 255, 0.08)'
+              : 'rgba(255, 255, 255, 0.45)',
+          },
+        ]}
+      />
+
+      <View
+        style={styles.segmentedInnerRow}
+        onLayout={(event) => {
+          handleTrackLayout(event.nativeEvent.layout.width);
+        }}
+      >
+        {innerWidth > 0 && (
+          <Animated.View
+            pointerEvents="none"
+            style={[
+              styles.segmentedActiveThumb,
+              thumbAnimatedStyle,
+              {
+                backgroundColor: isDark
+                  ? 'rgba(137, 196, 165, 0.14)'
+                  : 'rgba(255, 255, 255, 0.56)',
+                borderColor: isDark
+                  ? 'rgba(166, 224, 194, 0.38)'
+                  : 'rgba(47, 107, 80, 0.26)',
+              },
+            ]}
+          >
+            <BlurView
+              blurTarget={blurTarget}
+              blurMethod="dimezisBlurView"
+              tint={isDark ? 'systemUltraThinMaterialDark' : 'default'}
+              intensity={blurTokens.modalIntensity}
+              blurReductionFactor={3}
+              style={[StyleSheet.absoluteFill, { borderRadius: radii.full }]}
+            />
+            {!isDark && (
+              <View
+                pointerEvents="none"
+                style={[
+                  StyleSheet.absoluteFill,
+                  { backgroundColor: 'rgba(78, 159, 118, 0.08)' },
+                ]}
+              />
+            )}
+            <View
+              pointerEvents="none"
+              style={[
+                styles.segmentedThumbSheen,
+                {
+                  backgroundColor: isDark
+                    ? 'rgba(255, 255, 255, 0.09)'
+                    : 'rgba(255, 255, 255, 0.42)',
+                },
+              ]}
+            />
+            <View
+              pointerEvents="none"
+              style={[
+                styles.segmentedThumbTopRim,
+                {
+                  backgroundColor: isDark
+                    ? 'rgba(255, 255, 255, 0.48)'
+                    : 'rgba(255, 255, 255, 0.96)',
+                },
+              ]}
+            />
+          </Animated.View>
+        )}
+
+        {options.map((option, index) => {
+          const active = selectedValue === option.value;
+          return (
+            <Pressable
+              key={option.label}
+              accessibilityRole="button"
+              accessibilityState={{ selected: active }}
+              onPress={() => {
+                pillIndex.value = withSpring(index, {
+                  damping: 20,
+                  stiffness: 240,
+                  mass: 0.75,
+                });
+                onSelect(option.value);
+              }}
+              style={({ pressed }) => [
+                styles.segmentedPill,
+                compact && styles.segmentedPillCompact,
+                innerWidth === 0 &&
+                  active && {
+                    backgroundColor: isDark
+                      ? 'rgba(137, 196, 165, 0.14)'
+                      : 'rgba(255, 255, 255, 0.56)',
+                    borderColor: isDark
+                      ? 'rgba(166, 224, 194, 0.38)'
+                      : 'rgba(47, 107, 80, 0.26)',
+                  },
+                pressed && !active && { opacity: 0.72 },
+              ]}
+            >
+              <Text
+                numberOfLines={1}
+                style={[
+                  typography.labelMd,
+                  tabularNumsStyle,
+                  compact && { fontSize: 12 },
+                  {
+                    color: active
+                      ? isDark
+                        ? '#E7F6EE'
+                        : theme.primary
+                      : isDark
+                        ? 'rgba(235, 242, 252, 0.62)'
+                        : 'rgba(24, 34, 29, 0.62)',
+                  },
+                ]}
+              >
+                {option.label}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </View>
+  );
+}
 
 const DEVELOPER_NAME = 'Ravi Ranjan Sharma';
 const DEVELOPER_AVATAR_URL = 'https://github.com/codebysnorlax.png';
@@ -222,9 +459,12 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
     customHeaders,
     syncStats,
     storageStats,
+    serverPingMs,
+    isServerLive,
     isTestingConnection,
     isPairing,
     isRotatingToken,
+    registerHealthMonitor,
     refreshAll,
     toggleTheme,
     updateAppSettings,
@@ -233,6 +473,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
     testServerConnection,
     pairWithServer,
     rotateToken,
+    disconnectServer,
   } = useAppState();
 
   const theme = getTheme(settings.theme);
@@ -275,13 +516,16 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
   } | null>(null);
   const [galleryError, setGalleryError] = useState<string | null>(null);
   const [pairModalOpen, setPairModalOpen] = useState(false);
+  const [removeConnectionStep, setRemoveConnectionStep] = useState<0 | 1 | 2>(0);
+  const [isRemovingConnection, setIsRemovingConnection] = useState(false);
   const [developerAvatarFailed, setDeveloperAvatarFailed] = useState(false);
-  const [timeoutInnerWidth, setTimeoutInnerWidth] = useState(0);
 
   const scrollYRef = useRef(0);
   const pullDismissedRef = useRef(false);
   const pairModalOpenRef = useRef(pairModalOpen);
   pairModalOpenRef.current = pairModalOpen;
+  const removeModalOpenRef = useRef(removeConnectionStep > 0);
+  removeModalOpenRef.current = removeConnectionStep > 0;
   const pullTranslateY = useSharedValue(0);
 
   useFocusEffect(
@@ -289,8 +533,27 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
       pullDismissedRef.current = false;
       pullTranslateY.value = 0;
       void refreshAll();
-    }, [pullTranslateY, refreshAll])
+      const unregisterHealth = registerHealthMonitor('settings');
+      return () => {
+        unregisterHealth();
+      };
+    }, [pullTranslateY, refreshAll, registerHealthMonitor])
   );
+
+  useEffect(() => {
+    if (removeConnectionStep === 0) {
+      return;
+    }
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (!isRemovingConnection) {
+        setRemoveConnectionStep(0);
+      }
+      return true;
+    });
+    return () => {
+      sub.remove();
+    };
+  }, [isRemovingConnection, removeConnectionStep]);
 
   const handleScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     scrollYRef.current = event.nativeEvent.contentOffset.y;
@@ -300,7 +563,11 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
     PanResponder.create({
       onStartShouldSetPanResponderCapture: () => false,
       onMoveShouldSetPanResponderCapture: (_evt, gestureState) => {
-        if (pairModalOpenRef.current || pullDismissedRef.current) {
+        if (
+          pairModalOpenRef.current ||
+          removeModalOpenRef.current ||
+          pullDismissedRef.current
+        ) {
           return false;
         }
         return (
@@ -337,57 +604,18 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
     transform: [{ translateY: pullTranslateY.value }],
   }));
 
-  const activeTimeoutIndex = Math.max(
-    0,
-    UPLOAD_TIMEOUT_OPTIONS.findIndex(
-      (opt) => opt.value === settings.uploadTimeoutSeconds
-    )
-  );
-  const timeoutPillIndex = useSharedValue(activeTimeoutIndex);
-  const timeoutPillWidth = useSharedValue(0);
-  const timeoutMeasuredRef = useRef(false);
-
-  useEffect(() => {
-    timeoutPillIndex.value = withSpring(activeTimeoutIndex, {
-      damping: 20,
-      stiffness: 240,
-      mass: 0.75,
-    });
-  }, [activeTimeoutIndex, timeoutPillIndex]);
-
-  const timeoutThumbAnimatedStyle = useAnimatedStyle(() => {
-    const pillW = timeoutPillWidth.value;
-    return {
-      width: pillW,
-      transform: [{ translateX: timeoutPillIndex.value * pillW }],
-    };
-  });
-
-  const handleTimeoutTrackLayout = useCallback(
-    (width: number) => {
-      if (width <= 0) return;
-      const pillW = width / UPLOAD_TIMEOUT_OPTIONS.length;
-      if (!timeoutMeasuredRef.current) {
-        timeoutMeasuredRef.current = true;
-        timeoutPillIndex.value = activeTimeoutIndex;
-      }
-      timeoutPillWidth.value = pillW;
-      setTimeoutInnerWidth(width);
-    },
-    [activeTimeoutIndex, timeoutPillIndex, timeoutPillWidth]
-  );
-
-  const handleSelectUploadTimeout = useCallback(
-    (optionIndex: number, value: UploadTimeoutSeconds) => {
-      timeoutPillIndex.value = withSpring(optionIndex, {
-        damping: 20,
-        stiffness: 240,
-        mass: 0.75,
-      });
-      void updateAppSettings({ uploadTimeoutSeconds: value });
-    },
-    [timeoutPillIndex, updateAppSettings]
-  );
+  const handleConfirmRemoveConnection = useCallback(async () => {
+    if (isRemovingConnection) return;
+    setIsRemovingConnection(true);
+    try {
+      await disconnectServer();
+      setConnectionFeedback(null);
+      setRotateFeedback(null);
+      setRemoveConnectionStep(0);
+    } finally {
+      setIsRemovingConnection(false);
+    }
+  }, [disconnectServer, isRemovingConnection]);
 
   const handleOpenDeveloperInstagram = useCallback(() => {
     void Linking.openURL(DEVELOPER_INSTAGRAM_URL).catch(() => {
@@ -553,14 +781,36 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
     </View>
   );
 
-  const connectionColor =
-    settings.lastConnectionStatus === 'Connected' ? brandColors.syncSage : theme.error;
+  const isServerConnected =
+    settings.isPaired &&
+    Boolean(normalizeServerUrl(settings.serverUrl)) &&
+    settings.lastConnectionStatus === 'Connected' &&
+    isServerLive !== false;
+  const connectionColor = isServerConnected ? brandColors.syncSage : theme.error;
   const registrationColor = settings.isRegistered ? brandColors.syncSage : theme.error;
   const serverVersionLabel =
     settings.serverVersion && settings.serverApiVersion
       ? `${settings.serverVersion} (API ${settings.serverApiVersion})`
       : settings.serverVersion ||
         (settings.serverApiVersion ? `API ${settings.serverApiVersion}` : '—');
+
+  let pingText = '—';
+  let pingColor = theme.onSurfaceVariant;
+  if (settings.isPaired && normalizeServerUrl(settings.serverUrl)) {
+    if (isServerLive === false || settings.lastConnectionStatus === 'Not Connected') {
+      pingText = 'Offline';
+      pingColor = theme.error;
+    } else if (typeof serverPingMs === 'number') {
+      pingText = `${serverPingMs} ms`;
+      if (serverPingMs < 150) {
+        pingColor = brandColors.syncSage;
+      } else if (serverPingMs < 500) {
+        pingColor = isDark ? '#F5B841' : '#B87400';
+      } else {
+        pingColor = theme.error;
+      }
+    }
+  }
 
   return (
     <View style={styles.root}>
@@ -630,77 +880,19 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
           >
-          {/* 1. Camera */}
-          {renderCollapsibleSection(
-            'camera',
-            'Camera',
-            <>
-              <View style={styles.galleryBlock}>
-                <View style={styles.row}>
-                  <Text style={[typography.bodyMd, { color: theme.onSurface }]}>
-                    Mirror Front Camera
-                  </Text>
-                  <GlassToggle
-                    themeMode={settings.theme}
-                    value={settings.mirrorFrontCamera}
-                    accessibilityLabel="Mirror front camera"
-                    onValueChange={(val) => {
-                      void updateAppSettings({ mirrorFrontCamera: val });
-                    }}
-                  />
-                </View>
-                <Text style={[typography.bodySm, { color: theme.onSurfaceVariant }]}>
-                  Save selfies mirrored like the preview
-                </Text>
-              </View>
-
-              <View style={styles.galleryBlock}>
-                <View style={styles.row}>
-                  <Text style={[typography.bodyMd, { color: theme.onSurface }]}>
-                    Remember Ratio &amp; Grid
-                  </Text>
-                  <GlassToggle
-                    themeMode={settings.theme}
-                    value={settings.rememberCameraPrefs}
-                    accessibilityLabel="Remember ratio and grid"
-                    onValueChange={(val) => {
-                      void updateAppSettings({ rememberCameraPrefs: val });
-                    }}
-                  />
-                </View>
-                <Text style={[typography.bodySm, { color: theme.onSurfaceVariant }]}>
-                  Keep your last aspect ratio and grid on launch
-                </Text>
-              </View>
-
-              <View style={styles.galleryBlock}>
-                <View style={styles.row}>
-                  <Text style={[typography.bodyMd, { color: theme.onSurface }]}>
-                    Haptic Shutter
-                  </Text>
-                  <GlassToggle
-                    themeMode={settings.theme}
-                    value={settings.hapticShutter}
-                    accessibilityLabel="Haptic shutter"
-                    onValueChange={(val) => {
-                      void updateAppSettings({ hapticShutter: val });
-                    }}
-                  />
-                </View>
-                <Text style={[typography.bodySm, { color: theme.onSurfaceVariant }]}>
-                  Subtle vibration pulse when taking a photo
-                </Text>
-              </View>
-            </>
-          )}
-
-          {/* 2. Server Connection */}
+          {/* 1. Server Connection */}
           {renderCollapsibleSection(
             'server',
             'Server Connection',
             <>
-              {renderRow('Connection Status', settings.lastConnectionStatus, {
-                valueColor: connectionColor,
+              {renderRow(
+                'Connection Status',
+                isServerConnected ? 'Connected' : 'Not Connected',
+                { valueColor: connectionColor }
+              )}
+              {renderRow('Ping', pingText, {
+                mono: typeof serverPingMs === 'number' && isServerConnected,
+                valueColor: pingColor,
               })}
 
               {editingServerUrl ? (
@@ -928,160 +1120,15 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
                 <Text style={[typography.bodyMd, { color: theme.onSurface }]}>
                   Upload Timeout
                 </Text>
-                <View
-                  style={[
-                    styles.segmentedTrack,
-                    {
-                      backgroundColor: isDark
-                        ? 'rgba(255, 255, 255, 0.04)'
-                        : 'rgba(255, 255, 255, 0.28)',
-                      borderColor: isDark
-                        ? 'rgba(255, 255, 255, 0.16)'
-                        : 'rgba(20, 24, 28, 0.10)',
-                    },
-                  ]}
-                >
-                  <BlurView
-                    blurTarget={ambientBlurTargetRef}
-                    blurMethod="dimezisBlurView"
-                    tint={isDark ? 'systemUltraThinMaterialDark' : 'default'}
-                    intensity={blurTokens.controlIntensity}
-                    blurReductionFactor={3}
-                    style={[StyleSheet.absoluteFill, { borderRadius: radii.full }]}
-                  />
-                  <View
-                    pointerEvents="none"
-                    style={[
-                      styles.segmentedTopRim,
-                      {
-                        backgroundColor: isDark
-                          ? 'rgba(255, 255, 255, 0.22)'
-                          : 'rgba(255, 255, 255, 0.85)',
-                      },
-                    ]}
-                  />
-                  <View
-                    pointerEvents="none"
-                    style={[
-                      styles.segmentedBottomRim,
-                      {
-                        backgroundColor: isDark
-                          ? 'rgba(255, 255, 255, 0.08)'
-                          : 'rgba(255, 255, 255, 0.45)',
-                      },
-                    ]}
-                  />
-
-                  <View
-                    style={styles.segmentedInnerRow}
-                    onLayout={(event) => {
-                      handleTimeoutTrackLayout(event.nativeEvent.layout.width);
-                    }}
-                  >
-                    {timeoutInnerWidth > 0 && (
-                      <Animated.View
-                        pointerEvents="none"
-                        style={[
-                          styles.segmentedActiveThumb,
-                          timeoutThumbAnimatedStyle,
-                          {
-                            backgroundColor: isDark
-                              ? 'rgba(137, 196, 165, 0.14)'
-                              : 'rgba(255, 255, 255, 0.56)',
-                            borderColor: isDark
-                              ? 'rgba(166, 224, 194, 0.38)'
-                              : 'rgba(47, 107, 80, 0.26)',
-                          },
-                        ]}
-                      >
-                        <BlurView
-                          blurTarget={ambientBlurTargetRef}
-                          blurMethod="dimezisBlurView"
-                          tint={isDark ? 'systemUltraThinMaterialDark' : 'default'}
-                          intensity={blurTokens.modalIntensity}
-                          blurReductionFactor={3}
-                          style={[StyleSheet.absoluteFill, { borderRadius: radii.full }]}
-                        />
-                        {!isDark && (
-                          <View
-                            pointerEvents="none"
-                            style={[
-                              StyleSheet.absoluteFill,
-                              { backgroundColor: 'rgba(78, 159, 118, 0.08)' },
-                            ]}
-                          />
-                        )}
-                        <View
-                          pointerEvents="none"
-                          style={[
-                            styles.segmentedThumbSheen,
-                            {
-                              backgroundColor: isDark
-                                ? 'rgba(255, 255, 255, 0.09)'
-                                : 'rgba(255, 255, 255, 0.42)',
-                            },
-                          ]}
-                        />
-                        <View
-                          pointerEvents="none"
-                          style={[
-                            styles.segmentedThumbTopRim,
-                            {
-                              backgroundColor: isDark
-                                ? 'rgba(255, 255, 255, 0.48)'
-                                : 'rgba(255, 255, 255, 0.96)',
-                            },
-                          ]}
-                        />
-                      </Animated.View>
-                    )}
-
-                    {UPLOAD_TIMEOUT_OPTIONS.map((option, index) => {
-                      const active = settings.uploadTimeoutSeconds === option.value;
-                      return (
-                        <Pressable
-                          key={option.label}
-                          accessibilityRole="button"
-                          accessibilityState={{ selected: active }}
-                          onPress={() => {
-                            handleSelectUploadTimeout(index, option.value);
-                          }}
-                          style={({ pressed }) => [
-                            styles.segmentedPill,
-                            timeoutInnerWidth === 0 &&
-                              active && {
-                                backgroundColor: isDark
-                                  ? 'rgba(137, 196, 165, 0.14)'
-                                  : 'rgba(255, 255, 255, 0.56)',
-                                borderColor: isDark
-                                  ? 'rgba(166, 224, 194, 0.38)'
-                                  : 'rgba(47, 107, 80, 0.26)',
-                              },
-                            pressed && !active && { opacity: 0.72 },
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              typography.labelMd,
-                              tabularNumsStyle,
-                              {
-                                color: active
-                                  ? isDark
-                                    ? '#E7F6EE'
-                                    : theme.primary
-                                  : isDark
-                                    ? 'rgba(235, 242, 252, 0.62)'
-                                    : 'rgba(24, 34, 29, 0.62)',
-                              },
-                            ]}
-                          >
-                            {option.label}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                </View>
+                <GlassSegmentedControl
+                  options={UPLOAD_TIMEOUT_OPTIONS}
+                  selectedValue={settings.uploadTimeoutSeconds}
+                  onSelect={(val) => {
+                    void updateAppSettings({ uploadTimeoutSeconds: val });
+                  }}
+                  themeMode={settings.theme}
+                  blurTarget={ambientBlurTargetRef}
+                />
               </View>
 
               {/* Custom Headers (SecureStore) */}
@@ -1491,6 +1538,22 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
                 style={styles.secondaryButton}
               />
 
+              <GlassButton
+                themeMode={settings.theme}
+                variant="danger"
+                title="Remove Connection"
+                disabled={!settings.isPaired || isRemovingConnection}
+                leftIcon={
+                  <Ionicons
+                    name="unlink-outline"
+                    size={17}
+                    color={isDark ? '#F5C2C2' : theme.error}
+                  />
+                }
+                onPress={() => setRemoveConnectionStep(1)}
+                style={styles.secondaryButton}
+              />
+
               {rotateFeedback && (
                 <Text
                   style={[
@@ -1507,7 +1570,90 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
             </>
           )}
 
-          {/* 7. About */}
+          {/* 7. Camera & Cache */}
+          {renderCollapsibleSection(
+            'camera',
+            'Camera & Cache',
+            <>
+              <View style={styles.galleryBlock}>
+                <View style={styles.row}>
+                  <Text style={[typography.bodyMd, { color: theme.onSurface }]}>
+                    Mirror Front Camera
+                  </Text>
+                  <GlassToggle
+                    themeMode={settings.theme}
+                    value={settings.mirrorFrontCamera}
+                    accessibilityLabel="Mirror front camera"
+                    onValueChange={(val) => {
+                      void updateAppSettings({ mirrorFrontCamera: val });
+                    }}
+                  />
+                </View>
+                <Text style={[typography.bodySm, { color: theme.onSurfaceVariant }]}>
+                  Save selfies mirrored like the preview
+                </Text>
+              </View>
+
+              <View style={styles.galleryBlock}>
+                <View style={styles.row}>
+                  <Text style={[typography.bodyMd, { color: theme.onSurface }]}>
+                    Remember Ratio &amp; Grid
+                  </Text>
+                  <GlassToggle
+                    themeMode={settings.theme}
+                    value={settings.rememberCameraPrefs}
+                    accessibilityLabel="Remember ratio and grid"
+                    onValueChange={(val) => {
+                      void updateAppSettings({ rememberCameraPrefs: val });
+                    }}
+                  />
+                </View>
+                <Text style={[typography.bodySm, { color: theme.onSurfaceVariant }]}>
+                  Keep your last aspect ratio and grid on launch
+                </Text>
+              </View>
+
+              <View style={styles.galleryBlock}>
+                <View style={styles.row}>
+                  <Text style={[typography.bodyMd, { color: theme.onSurface }]}>
+                    Haptic Shutter
+                  </Text>
+                  <GlassToggle
+                    themeMode={settings.theme}
+                    value={settings.hapticShutter}
+                    accessibilityLabel="Haptic shutter"
+                    onValueChange={(val) => {
+                      void updateAppSettings({ hapticShutter: val });
+                    }}
+                  />
+                </View>
+                <Text style={[typography.bodySm, { color: theme.onSurfaceVariant }]}>
+                  Subtle vibration pulse when taking a photo
+                </Text>
+              </View>
+
+              <View style={styles.segmentedBlock}>
+                <Text style={[typography.bodyMd, { color: theme.onSurface }]}>
+                  Delete Backed-Up Photos After
+                </Text>
+                <GlassSegmentedControl
+                  options={CACHE_RETENTION_OPTIONS}
+                  selectedValue={settings.cacheRetentionMinutes}
+                  onSelect={(val) => {
+                    void updateAppSettings({ cacheRetentionMinutes: val });
+                  }}
+                  themeMode={settings.theme}
+                  blurTarget={ambientBlurTargetRef}
+                  compact
+                />
+                <Text style={[typography.bodySm, { color: theme.onSurfaceVariant }]}>
+                  Only removes photos from this device after server backup is verified. Unsynced photos are never deleted.
+                </Text>
+              </View>
+            </>
+          )}
+
+          {/* 8. About */}
           {renderCollapsibleSection(
             'about',
             'About',
@@ -1572,7 +1718,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
         </Animated.View>
       </BlurTargetView>
 
-      {/* Absolute-positioned overlay rendered outside BlurTargetView for real Android blur sampling */}
+      {/* Absolute-positioned overlays rendered outside BlurTargetView for real Android blur sampling */}
       <PairServerModal
         visible={pairModalOpen}
         themeMode={settings.theme}
@@ -1583,6 +1729,132 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
         onClose={() => setPairModalOpen(false)}
         onSubmit={pairWithServer}
       />
+
+      {removeConnectionStep > 0 && (
+        <View style={[StyleSheet.absoluteFill, styles.modalOverlayRoot]}>
+          <BlurView
+            blurTarget={blurTargetRef}
+            blurMethod="dimezisBlurView"
+            tint={theme.glassTint}
+            intensity={68}
+            blurReductionFactor={3}
+            style={StyleSheet.absoluteFill}
+          />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Close disconnection dialog"
+            onPress={() => {
+              if (!isRemovingConnection) {
+                setRemoveConnectionStep(0);
+              }
+            }}
+            style={[
+              StyleSheet.absoluteFill,
+              {
+                backgroundColor: isDark
+                  ? 'rgba(6, 9, 13, 0.72)'
+                  : 'rgba(20, 24, 28, 0.42)',
+              },
+            ]}
+          />
+
+          <GlassCard
+            themeMode={settings.theme}
+            blurTarget={blurTargetRef}
+            variant="modal"
+            intensity={64}
+            borderRadius={radii.md}
+            style={[
+              styles.removeModalCard,
+              {
+                backgroundColor: isDark
+                  ? 'rgba(14, 19, 28, 0.88)'
+                  : 'rgba(245, 247, 246, 0.93)',
+              },
+            ]}
+            contentStyle={styles.removeModalContent}
+          >
+            <View style={styles.removeModalHeader}>
+              <View style={styles.removeModalTitleGroup}>
+                <View style={styles.removeModalTitleRow}>
+                  <Ionicons
+                    name={
+                      removeConnectionStep === 1 ? 'unlink-outline' : 'warning-outline'
+                    }
+                    size={20}
+                    color={isDark ? '#F5C2C2' : theme.error}
+                  />
+                  <Text style={[typography.titleLg, { color: theme.onSurface }]}>
+                    {removeConnectionStep === 1
+                      ? 'Remove Connection?'
+                      : 'Confirm Disconnection'}
+                  </Text>
+                </View>
+                <Text style={[typography.monoSm, { color: theme.onSurfaceVariant }]}>
+                  Step {removeConnectionStep} of 2
+                </Text>
+              </View>
+
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Close"
+                disabled={isRemovingConnection}
+                onPress={() => setRemoveConnectionStep(0)}
+                hitSlop={10}
+                style={({ pressed }) => [
+                  styles.removeModalCloseBtn,
+                  pressed && { opacity: 0.65 },
+                ]}
+              >
+                <Ionicons name="close" size={20} color={theme.onSurfaceVariant} />
+              </Pressable>
+            </View>
+
+            <Text
+              style={[
+                typography.bodyMd,
+                { color: theme.onSurfaceVariant, lineHeight: 21 },
+              ]}
+            >
+              {removeConnectionStep === 1
+                ? 'Disconnecting clears the device token from Android Keystore and pauses background syncing. Unsynced local photos stay safe on this device.'
+                : `This device will be unpaired from ${
+                    settings.serverUrl || 'your server'
+                  } and will stop uploading until you pair again. All local cached photos remain untouched.`}
+            </Text>
+
+            <View style={styles.removeModalActions}>
+              <GlassButton
+                themeMode={settings.theme}
+                title="Cancel"
+                disabled={isRemovingConnection}
+                onPress={() => setRemoveConnectionStep(0)}
+                style={styles.removeModalActionBtn}
+              />
+
+              {removeConnectionStep === 1 ? (
+                <GlassButton
+                  themeMode={settings.theme}
+                  title="Continue"
+                  onPress={() => setRemoveConnectionStep(2)}
+                  style={styles.removeModalActionBtn}
+                />
+              ) : (
+                <GlassButton
+                  themeMode={settings.theme}
+                  variant="danger"
+                  title="Confirm Removal"
+                  loading={isRemovingConnection}
+                  onPress={() => {
+                    void handleConfirmRemoveConnection();
+                  }}
+                  style={styles.removeModalActionBtn}
+                />
+              )}
+            </View>
+          </GlassCard>
+        </View>
+      )}
     </View>
   );
 };
@@ -1747,6 +2019,9 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: 'transparent',
   },
+  segmentedPillCompact: {
+    paddingHorizontal: 2,
+  },
   headersBlock: {
     gap: spacing.gutterSm,
   },
@@ -1786,5 +2061,48 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  modalOverlayRoot: {
+    zIndex: 50,
+    justifyContent: 'center',
+    paddingHorizontal: spacing.pageMargin,
+  },
+  removeModalCard: {
+    width: '100%',
+    maxWidth: 420,
+    alignSelf: 'center',
+  },
+  removeModalContent: {
+    padding: spacing.gutterXl,
+    gap: spacing.gutterLg,
+  },
+  removeModalHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: spacing.gutterMd,
+  },
+  removeModalTitleGroup: {
+    flex: 1,
+    gap: 4,
+  },
+  removeModalTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.gutterSm,
+  },
+  removeModalCloseBtn: {
+    width: 32,
+    height: 32,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  removeModalActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.gutterSm,
+  },
+  removeModalActionBtn: {
+    flex: 1,
   },
 });

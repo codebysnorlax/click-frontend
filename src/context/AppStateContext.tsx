@@ -1,11 +1,18 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { AppState } from 'react-native';
 import * as Device from 'expo-device';
 import * as Network from 'expo-network';
 import {
   deletePhotoRecord,
   getCachedPhotos,
-  getClearablePhotos,
   getSettings,
   getSyncStats,
   initDatabase,
@@ -18,8 +25,10 @@ import {
   getDeviceMe,
   normalizeServerUrl,
   pairDevice,
+  pingServerHealth,
   rotateDeviceToken,
   setCustomHeaders,
+  unpairDevice,
 } from '../services/apiClient';
 import {
   computeSha256,
@@ -29,7 +38,11 @@ import {
   getStorageStats,
   saveToDeviceGalleryIfEnabled,
 } from '../services/storageService';
-import { syncScheduler } from '../services/syncScheduler';
+import {
+  clearSyncedTempPhotos,
+  pruneExpiredVerifiedPhotos,
+  syncScheduler,
+} from '../services/syncScheduler';
 import type { StatusDotState } from '../components/StatusDot';
 import type {
   AppSettings,
@@ -55,6 +68,7 @@ const INITIAL_SETTINGS: AppSettings = {
   autoSync: true,
   saveToGallery: false,
   uploadTimeoutSeconds: 60,
+  cacheRetentionMinutes: 60,
   mirrorFrontCamera: true,
   rememberCameraPrefs: true,
   savedAspectRatio: '3:4',
@@ -98,9 +112,12 @@ interface AppStateContextValue {
   cachedPhotos: QueuedPhotoRecord[];
   statusDotState: StatusDotState;
   statusSummaryText: string;
+  serverPingMs: number | null;
+  isServerLive: boolean | null;
   isTestingConnection: boolean;
   isPairing: boolean;
   isRotatingToken: boolean;
+  registerHealthMonitor: (source: 'camera' | 'settings') => () => void;
   refreshAll: () => Promise<void>;
   toggleTheme: () => Promise<void>;
   updateAppSettings: (partial: Partial<AppSettings>) => Promise<void>;
@@ -114,6 +131,7 @@ interface AppStateContextValue {
     qrFallbackUrl?: string
   ) => Promise<{ ok: boolean; error?: string }>;
   rotateToken: () => Promise<{ ok: boolean; message: string }>;
+  disconnectServer: () => Promise<void>;
   acceptCapturedPhoto: (capture: AcceptedTempCapture) => Promise<{ galleryError?: string }>;
   clearVerifiedCache: () => Promise<{ clearedCount: number; protectedCount: number }>;
   deleteSelectedCachedPhotos: (
@@ -126,14 +144,32 @@ const AppStateContext = createContext<AppStateContextValue | null>(null);
 
 export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [isHydrated, setIsHydrated] = useState(false);
+  const [isAppActive, setIsAppActive] = useState(AppState.currentState === 'active');
   const [settings, setSettings] = useState<AppSettings>(INITIAL_SETTINGS);
   const [customHeaders, setCustomHeadersState] = useState<CustomHeader[]>([]);
   const [syncStats, setSyncStats] = useState<SyncStats>(INITIAL_SYNC_STATS);
   const [storageStats, setStorageStats] = useState<StorageStats>(INITIAL_STORAGE_STATS);
   const [cachedPhotos, setCachedPhotos] = useState<QueuedPhotoRecord[]>([]);
+  const [serverPingMs, setServerPingMs] = useState<number | null>(null);
+  const [isServerLive, setIsServerLive] = useState<boolean | null>(null);
+  const [healthObserverCounts, setHealthObserverCounts] = useState({ camera: 0, settings: 0 });
   const [isTestingConnection, setIsTestingConnection] = useState(false);
   const [isPairing, setIsPairing] = useState(false);
   const [isRotatingToken, setIsRotatingToken] = useState(false);
+  const isMountedRef = useRef(true);
+
+  const registerHealthMonitor = useCallback((source: 'camera' | 'settings') => {
+    setHealthObserverCounts((prev) => ({
+      ...prev,
+      [source]: prev[source] + 1,
+    }));
+    return () => {
+      setHealthObserverCounts((prev) => ({
+        ...prev,
+        [source]: Math.max(0, prev[source] - 1),
+      }));
+    };
+  }, []);
 
   const refreshAll = useCallback(async () => {
     const [nextSettings, nextCustomHeaders, nextSyncStats, nextCached] = await Promise.all([
@@ -143,6 +179,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       getCachedPhotos(),
     ]);
     const nextStorage = getStorageStats();
+    if (!isMountedRef.current) return;
     setSettings(nextSettings);
     setCustomHeadersState(nextCustomHeaders);
     setSyncStats(nextSyncStats);
@@ -151,12 +188,15 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, []);
 
   useEffect(() => {
+    isMountedRef.current = true;
     let active = true;
 
     (async () => {
       try {
         ensureTempDirectory();
         await initDatabase();
+        if (!active) return;
+        await pruneExpiredVerifiedPhotos();
         if (!active) return;
         await refreshAll();
         if (!active) return;
@@ -173,8 +213,12 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     });
 
     const appStateSub = AppState.addEventListener('change', (nextState) => {
-      if (nextState === 'active') {
-        void refreshAll().then(() => syncScheduler.enqueueSync());
+      const nowActive = nextState === 'active';
+      setIsAppActive(nowActive);
+      if (nowActive) {
+        void pruneExpiredVerifiedPhotos()
+          .then(() => refreshAll())
+          .then(() => syncScheduler.enqueueSync());
       }
     });
 
@@ -186,6 +230,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
     return () => {
       active = false;
+      isMountedRef.current = false;
       unsubscribeSync();
       appStateSub.remove();
       networkSub.remove();
@@ -202,10 +247,15 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     async (partial: Partial<AppSettings>) => {
       const updated = await updateSettings(partial);
       setSettings(updated);
+      if (partial.cacheRetentionMinutes !== undefined) {
+        await pruneExpiredVerifiedPhotos();
+        await refreshAll();
+        return;
+      }
       const nextSyncStats = await getSyncStats();
       setSyncStats(nextSyncStats);
     },
-    []
+    [refreshAll]
   );
 
   const saveCustomHeaders = useCallback(
@@ -379,6 +429,36 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   }, [refreshAll]);
 
+  const disconnectServer = useCallback(async (): Promise<void> => {
+    const current = await getSettings();
+    if (current.isPaired && normalizeServerUrl(current.serverUrl)) {
+      try {
+        await unpairDevice(current.serverUrl, current.fallbackServerUrl);
+      } catch {
+        // Best-effort unpair; never block local disconnect when server is offline.
+      }
+    }
+    await clearDeviceToken();
+    await updateSettings({
+      serverUrl: '',
+      fallbackServerUrl: '',
+      serverId: '',
+      serverVersion: '',
+      serverApiVersion: '',
+      deviceId: '',
+      isPaired: false,
+      isRegistered: false,
+      lastServerConnectionAt: null,
+      lastConnectionStatus: 'Not Connected',
+      lastConnectionError: null,
+    });
+    if (isMountedRef.current) {
+      setServerPingMs(null);
+      setIsServerLive(null);
+    }
+    await refreshAll();
+  }, [refreshAll]);
+
   const acceptCapturedPhoto = useCallback(
     async (capture: AcceptedTempCapture): Promise<{ galleryError?: string }> => {
       const [sha256, currentSettings] = await Promise.all([
@@ -398,6 +478,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         serverUploadId: null,
         errorMessage: null,
         retryCount: 0,
+        verifiedAt: null,
         createdAt: now,
         updatedAt: now,
       });
@@ -421,25 +502,9 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     clearedCount: number;
     protectedCount: number;
   }> => {
-    const clearable = await getClearablePhotos();
-    let clearedCount = 0;
-
-    for (const item of clearable) {
-      deleteTempFile(item.localUri);
-      await deletePhotoRecord(item.id);
-      clearedCount += 1;
-    }
-
-    const remaining = await getCachedPhotos();
-    const protectedCount = remaining.filter(
-      (item) =>
-        item.status === 'QUEUED' ||
-        item.status === 'UPLOADING' ||
-        item.status === 'FAILED'
-    ).length;
-
+    const result = await clearSyncedTempPhotos();
     await refreshAll();
-    return { clearedCount, protectedCount };
+    return result;
   }, [refreshAll]);
 
   const removeCacheRecords = useCallback(
@@ -487,6 +552,113 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return removeCacheRecords(allCached);
   }, [removeCacheRecords]);
 
+  const connectionStatusRef = useRef(settings.lastConnectionStatus);
+  const connectionErrorRef = useRef(settings.lastConnectionError);
+
+  useEffect(() => {
+    connectionStatusRef.current = settings.lastConnectionStatus;
+    connectionErrorRef.current = settings.lastConnectionError;
+  }, [settings.lastConnectionStatus, settings.lastConnectionError]);
+
+  const activeHealthObserverCount =
+    healthObserverCounts.camera + healthObserverCounts.settings;
+  const healthPollIntervalMs = healthObserverCounts.settings > 0 ? 3000 : 5000;
+
+  useEffect(() => {
+    const primaryUrl = normalizeServerUrl(settings.serverUrl);
+    if (!isHydrated || !settings.isPaired || !primaryUrl) {
+      setServerPingMs(null);
+      setIsServerLive(null);
+      return;
+    }
+
+    if (!isAppActive || activeHealthObserverCount === 0) {
+      return;
+    }
+
+    let cancelled = false;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+
+    const runHealthPoll = async () => {
+      if (cancelled) return;
+      const result = await pingServerHealth(
+        settings.serverUrl,
+        settings.fallbackServerUrl,
+        2500
+      );
+      if (cancelled || !isMountedRef.current) return;
+
+      if (result.ok) {
+        setIsServerLive(true);
+        setServerPingMs(result.pingMs);
+        if (connectionStatusRef.current !== 'Connected') {
+          connectionStatusRef.current = 'Connected';
+          connectionErrorRef.current = null;
+          const now = Date.now();
+          await updateSettings({
+            lastConnectionStatus: 'Connected',
+            lastConnectionError: null,
+            lastServerConnectionAt: now,
+          });
+          if (!cancelled && isMountedRef.current) {
+            setSettings((prev) => ({
+              ...prev,
+              lastConnectionStatus: 'Connected',
+              lastConnectionError: null,
+              lastServerConnectionAt: now,
+            }));
+            void syncScheduler.enqueueSync();
+          }
+        }
+      } else {
+        setIsServerLive(false);
+        setServerPingMs(null);
+        const nextError =
+          result.error || "Can't reach the server. Check your connection.";
+        if (
+          connectionStatusRef.current !== 'Not Connected' ||
+          connectionErrorRef.current !== nextError
+        ) {
+          connectionStatusRef.current = 'Not Connected';
+          connectionErrorRef.current = nextError;
+          await updateSettings({
+            lastConnectionStatus: 'Not Connected',
+            lastConnectionError: nextError,
+          });
+          if (!cancelled && isMountedRef.current) {
+            setSettings((prev) => ({
+              ...prev,
+              lastConnectionStatus: 'Not Connected',
+              lastConnectionError: nextError,
+            }));
+          }
+        }
+      }
+
+      if (!cancelled) {
+        timerId = setTimeout(() => {
+          void runHealthPoll();
+        }, healthPollIntervalMs);
+      }
+    };
+
+    void runHealthPoll();
+    return () => {
+      cancelled = true;
+      if (timerId) {
+        clearTimeout(timerId);
+      }
+    };
+  }, [
+    activeHealthObserverCount,
+    healthPollIntervalMs,
+    isAppActive,
+    isHydrated,
+    settings.fallbackServerUrl,
+    settings.isPaired,
+    settings.serverUrl,
+  ]);
+
   const { statusDotState, statusSummaryText } = useMemo<{
     statusDotState: StatusDotState;
     statusSummaryText: string;
@@ -497,7 +669,8 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const isConnected =
       settings.isPaired &&
       hasServerUrl &&
-      settings.lastConnectionStatus === 'Connected';
+      settings.lastConnectionStatus === 'Connected' &&
+      isServerLive !== false;
     const photoLabel = (count: number) => `${count} ${count === 1 ? 'photo' : 'photos'}`;
 
     if (pendingTotal > 0) {
@@ -588,6 +761,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       statusSummaryText: 'Connected. All photos backed up.',
     };
   }, [
+    isServerLive,
     settings.autoSync,
     settings.isPaired,
     settings.lastConnectionError,
@@ -608,9 +782,12 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       cachedPhotos,
       statusDotState,
       statusSummaryText,
+      serverPingMs,
+      isServerLive,
       isTestingConnection,
       isPairing,
       isRotatingToken,
+      registerHealthMonitor,
       refreshAll,
       toggleTheme,
       updateAppSettings,
@@ -619,6 +796,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       testServerConnection,
       pairWithServer,
       rotateToken,
+      disconnectServer,
       acceptCapturedPhoto,
       clearVerifiedCache,
       deleteSelectedCachedPhotos,
@@ -633,9 +811,12 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       cachedPhotos,
       statusDotState,
       statusSummaryText,
+      serverPingMs,
+      isServerLive,
       isTestingConnection,
       isPairing,
       isRotatingToken,
+      registerHealthMonitor,
       refreshAll,
       toggleTheme,
       updateAppSettings,
@@ -644,6 +825,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       testServerConnection,
       pairWithServer,
       rotateToken,
+      disconnectServer,
       acceptCapturedPhoto,
       clearVerifiedCache,
       deleteSelectedCachedPhotos,

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
+  AppState,
   BackHandler,
   FlatList,
   Image,
@@ -22,7 +23,7 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
-import { useFocusEffect } from '@react-navigation/native';
+import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import * as Sharing from 'expo-sharing';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -34,6 +35,7 @@ import {
   getFileSize,
   tempFileExists,
 } from '../services/storageService';
+import { pruneExpiredVerifiedPhotos } from '../services/syncScheduler';
 import {
   brandColors,
   getTheme,
@@ -43,6 +45,7 @@ import {
   typography,
 } from '../theme/tokens';
 import type {
+  CacheRetentionMinutes,
   PhotoLifecycleState,
   QueuedPhotoRecord,
   RootStackParamList,
@@ -94,6 +97,50 @@ function getStatusIcon(status: PhotoLifecycleState): {
         color: 'rgba(255, 255, 255, 0.78)',
       };
   }
+}
+
+function getPreviewStatusLabel(status: PhotoLifecycleState): string {
+  switch (status) {
+    case 'SERVER_VERIFIED':
+    case 'COMPLETED':
+      return 'Backed up';
+    case 'UPLOADING':
+      return 'Uploading';
+    case 'FAILED':
+      return 'Upload failed';
+    case 'QUEUED':
+    default:
+      return 'Waiting to upload';
+  }
+}
+
+function formatRetentionLabel(
+  photo: QueuedPhotoRecord,
+  retentionMinutes: CacheRetentionMinutes,
+  nowMs: number
+): string | null {
+  if (photo.status !== 'SERVER_VERIFIED') {
+    return null;
+  }
+  if (retentionMinutes === 0) {
+    return 'Kept';
+  }
+  const verifiedBaseMs = photo.verifiedAt ?? photo.updatedAt;
+  const expiresAtMs = verifiedBaseMs + retentionMinutes * 60_000;
+  const remainingMs = expiresAtMs - nowMs;
+  if (remainingMs < 60_000) {
+    return '<1m';
+  }
+  const totalMinutes = Math.ceil(remainingMs / 60_000);
+  if (totalMinutes < 60) {
+    return `${totalMinutes}m left`;
+  }
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  if (mins === 0) {
+    return `${hours}h left`;
+  }
+  return `${hours}h ${mins}m left`;
 }
 
 type TimelineListItem =
@@ -204,6 +251,7 @@ function buildTimelineItems(
 
 export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
   const insets = useSafeAreaInsets();
+  const isFocused = useIsFocused();
   const { width: windowWidth } = useWindowDimensions();
   const blurTargetRef = useRef<React.ComponentRef<typeof View> | null>(null);
   const {
@@ -215,6 +263,12 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
     forceClearAllCache,
   } = useAppState();
   const theme = getTheme(settings.theme);
+
+  const [isAppActive, setIsAppActive] = useState(
+    () => AppState.currentState === 'active'
+  );
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [previewPhotoId, setPreviewPhotoId] = useState<string | null>(null);
 
   const tileWidth = useMemo(
     () => Math.floor((windowWidth - spacing.pageMargin * 2 - GRID_GAP * 2) / 3),
@@ -252,6 +306,14 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
   const realPhotos = useMemo(
     () => cachedPhotos.filter((item) => tempFileExists(item.localUri)),
     [cachedPhotos]
+  );
+
+  const previewPhoto = useMemo(
+    () =>
+      previewPhotoId
+        ? realPhotos.find((item) => item.id === previewPhotoId) ?? null
+        : null,
+    [previewPhotoId, realPhotos]
   );
 
   const [collapsedSections, setCollapsedSections] = useState<Set<string>>(
@@ -320,12 +382,43 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
     [clearHoldTimers, dockWidth, redLiquidTranslateX]
   );
 
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      setIsAppActive(nextState === 'active');
+    });
+    return () => {
+      subscription.remove();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isFocused || !isAppActive) {
+      return;
+    }
+    const tick = async () => {
+      setNowMs(Date.now());
+      const pruned = await pruneExpiredVerifiedPhotos();
+      if (pruned > 0) {
+        await refreshAll();
+      }
+    };
+    void tick();
+    const intervalId = setInterval(() => {
+      void tick();
+    }, 30_000);
+    return () => {
+      clearInterval(intervalId);
+    };
+  }, [isAppActive, isFocused, refreshAll]);
+
   useFocusEffect(
     useCallback(() => {
       setNotice(null);
+      setNowMs(Date.now());
       void refreshAll();
       return () => {
         setSelectedIds(new Set());
+        setPreviewPhotoId(null);
         forceEraseSettledRef.current = false;
         resetForceEraseState(false);
       };
@@ -365,19 +458,23 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
     }
   }, [isSelectionMode, resetForceEraseState, selectionProgress]);
 
-  // Android hardware Back clears selection instead of leaving screen
+  // Android hardware Back closes preview or clears selection instead of leaving screen
   useEffect(() => {
-    if (!isSelectionMode) {
+    if (!previewPhoto && !isSelectionMode) {
       return;
     }
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (previewPhoto) {
+        setPreviewPhotoId(null);
+        return true;
+      }
       setSelectedIds(new Set());
       return true;
     });
     return () => {
       sub.remove();
     };
-  }, [isSelectionMode]);
+  }, [isSelectionMode, previewPhoto]);
 
   useEffect(() => {
     return () => {
@@ -543,7 +640,9 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
     (id: string) => {
       if (isSelectionMode) {
         toggleSelectTile(id);
+        return;
       }
+      setPreviewPhotoId(id);
     },
     [isSelectionMode, toggleSelectTile]
   );
@@ -556,12 +655,12 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
     }
   }, [realPhotos, selectedIds.size]);
 
-  const handleSharePress = useCallback(() => {
-    if (selectedPhotos.length === 0 || isActionBusy || isClearing) {
-      return;
-    }
+  const sharePhotosList = useCallback(
+    async (targets: QueuedPhotoRecord[]) => {
+      if (targets.length === 0 || isActionBusy || isClearing) {
+        return;
+      }
 
-    void (async () => {
       setIsActionBusy(true);
       setNotice(null);
       try {
@@ -571,91 +670,103 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
           return;
         }
 
-        if (selectedPhotos.length === 1) {
-          await Sharing.shareAsync(selectedPhotos[0].localUri, {
+        if (targets.length === 1) {
+          await Sharing.shareAsync(targets[0].localUri, {
             mimeType: 'image/jpeg',
             dialogTitle: 'Share photo',
           });
         } else {
-          for (let i = 0; i < selectedPhotos.length; i += 1) {
-            await Sharing.shareAsync(selectedPhotos[i].localUri, {
+          for (let i = 0; i < targets.length; i += 1) {
+            await Sharing.shareAsync(targets[i].localUri, {
               mimeType: 'image/jpeg',
-              dialogTitle: `Share photo ${i + 1} of ${selectedPhotos.length}`,
+              dialogTitle: `Share photo ${i + 1} of ${targets.length}`,
             });
           }
         }
       } catch {
         setNotice(
           `Couldn't share ${
-            selectedPhotos.length === 1 ? 'this photo' : 'these photos'
+            targets.length === 1 ? 'this photo' : 'these photos'
           }. Try again.`
         );
       } finally {
         setIsActionBusy(false);
       }
-    })();
-  }, [isActionBusy, isClearing, selectedPhotos]);
+    },
+    [isActionBusy, isClearing]
+  );
+
+  const confirmDeletePhotos = useCallback(
+    (targets: QueuedPhotoRecord[], onDeleted?: () => void) => {
+      if (targets.length === 0 || isActionBusy || isClearing) {
+        return;
+      }
+
+      const count = targets.length;
+      const unsyncedCount = targets.filter(
+        (item) => item.status !== 'SERVER_VERIFIED' && item.status !== 'COMPLETED'
+      ).length;
+
+      const title = `Delete ${count === 1 ? 'this photo' : `${count} photos`}?`;
+      let message: string;
+      if (unsyncedCount > 0) {
+        if (count === 1) {
+          message =
+            "This photo hasn't been backed up yet. Deleting it permanently removes it from this device.";
+        } else if (unsyncedCount === count) {
+          message =
+            'None of these photos are backed up yet. Deleting them permanently removes them from this device.';
+        } else {
+          message = `${unsyncedCount} of these ${count} photos ${
+            unsyncedCount === 1 ? "hasn't" : "haven't"
+          } been backed up yet. Unbacked-up photos will be permanently deleted from this device.`;
+        }
+      } else {
+        message =
+          count === 1
+            ? 'This photo is backed up on your server. Deleting it only removes the local copy from this device.'
+            : 'These photos are backed up on your server. Deleting them only removes the local copies from this device.';
+      }
+
+      const idsToDelete = targets.map((item) => item.id);
+
+      Alert.alert(title, message, [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: () => {
+            void (async () => {
+              setIsClearing(true);
+              setNotice(null);
+              try {
+                const { deletedCount } = await deleteSelectedCachedPhotos(idsToDelete);
+                onDeleted?.();
+                setNotice(
+                  deletedCount === 0
+                    ? 'Selected photos were already cleared.'
+                    : `Deleted ${deletedCount} ${
+                        deletedCount === 1 ? 'photo' : 'photos'
+                      } from this device.`
+                );
+              } finally {
+                setIsClearing(false);
+              }
+            })();
+          },
+        },
+      ]);
+    },
+    [deleteSelectedCachedPhotos, isActionBusy, isClearing]
+  );
+
+  const handleSharePress = useCallback(() => {
+    void sharePhotosList(selectedPhotos);
+  }, [selectedPhotos, sharePhotosList]);
 
   const handleDeleteSelectedPress = useCallback(() => {
-    if (selectedPhotos.length === 0 || isActionBusy || isClearing) {
-      return;
-    }
-
-    const count = selectedPhotos.length;
-    const unsyncedCount = selectedPhotos.filter(
-      (item) => item.status !== 'SERVER_VERIFIED' && item.status !== 'COMPLETED'
-    ).length;
-
-    const title = `Delete ${count === 1 ? 'this photo' : `${count} photos`}?`;
-    let message: string;
-    if (unsyncedCount > 0) {
-      if (count === 1) {
-        message =
-          "This photo hasn't been backed up yet. Deleting it permanently removes it from this device.";
-      } else if (unsyncedCount === count) {
-        message =
-          'None of these photos are backed up yet. Deleting them permanently removes them from this device.';
-      } else {
-        message = `${unsyncedCount} of these ${count} photos ${
-          unsyncedCount === 1 ? "hasn't" : "haven't"
-        } been backed up yet. Unbacked-up photos will be permanently deleted from this device.`;
-      }
-    } else {
-      message =
-        count === 1
-          ? 'This photo is backed up on your server. Deleting it only removes the local copy from this device.'
-          : 'These photos are backed up on your server. Deleting them only removes the local copies from this device.';
-    }
-
-    const idsToDelete = selectedPhotos.map((item) => item.id);
-
-    Alert.alert(title, message, [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete',
-        style: 'destructive',
-        onPress: () => {
-          void (async () => {
-            setIsClearing(true);
-            setNotice(null);
-            try {
-              const { deletedCount } = await deleteSelectedCachedPhotos(idsToDelete);
-              setSelectedIds(new Set());
-              setNotice(
-                deletedCount === 0
-                  ? 'Selected photos were already cleared.'
-                  : `Deleted ${deletedCount} ${
-                      deletedCount === 1 ? 'photo' : 'photos'
-                    } from this device.`
-              );
-            } finally {
-              setIsClearing(false);
-            }
-          })();
-        },
-      },
-    ]);
-  }, [deleteSelectedCachedPhotos, isActionBusy, isClearing, selectedPhotos]);
+    confirmDeletePhotos(selectedPhotos, () => setSelectedIds(new Set()));
+  }, [confirmDeletePhotos, selectedPhotos]);
 
   const handleDockLayout = useCallback((event: LayoutChangeEvent) => {
     const nextWidth = Math.round(event.nativeEvent.layout.width);
@@ -707,6 +818,11 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
   const renderTile = ({ item }: { item: QueuedPhotoRecord }) => {
     const statusIcon = getStatusIcon(item.status);
     const isSelected = selectedIds.has(item.id);
+    const retentionLabel = formatRetentionLabel(
+      item,
+      settings.cacheRetentionMinutes,
+      nowMs
+    );
 
     return (
       <Pressable
@@ -739,6 +855,14 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
               size={20}
               color={brandColors.syncSage}
             />
+          </View>
+        )}
+
+        {retentionLabel && (
+          <View pointerEvents="none" style={styles.retentionBadge}>
+            <Text style={[styles.retentionBadgeText, tabularNumsStyle]}>
+              {retentionLabel}
+            </Text>
           </View>
         )}
 
@@ -945,7 +1069,7 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
           <FlatList
             data={timelineItems}
             keyExtractor={(item) => item.key}
-            extraData={selectedIds}
+            extraData={`${Array.from(selectedIds).join(',')}-${nowMs}-${settings.cacheRetentionMinutes}`}
             renderItem={renderTimelineItem}
             contentContainerStyle={[
               styles.gridContent,
@@ -1127,6 +1251,183 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
           </Animated.View>
         </View>
       </View>
+
+      {previewPhoto && (() => {
+        const previewStatusIcon = getStatusIcon(previewPhoto.status);
+        const previewStatusText = getPreviewStatusLabel(previewPhoto.status);
+        const previewRetentionLabel = formatRetentionLabel(
+          previewPhoto,
+          settings.cacheRetentionMinutes,
+          nowMs
+        );
+        const previewSizeBytes =
+          getFileSize(previewPhoto.localUri) || previewPhoto.sizeBytes;
+        const previewDateText = new Date(previewPhoto.createdAt).toLocaleString(
+          undefined,
+          {
+            month: 'short',
+            day: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+          }
+        );
+
+        return (
+          <View style={[StyleSheet.absoluteFill, styles.previewOverlay]}>
+            <View
+              style={[
+                styles.previewTopBar,
+                {
+                  paddingTop: insets.top + spacing.gutterMd,
+                  paddingHorizontal: spacing.pageMargin,
+                },
+              ]}
+            >
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Close photo preview"
+                onPress={() => setPreviewPhotoId(null)}
+                style={({ pressed }) => [
+                  styles.circleButton,
+                  styles.circleButtonDark,
+                  pressed && styles.controlPressed,
+                ]}
+              >
+                <View pointerEvents="none" style={styles.circleSurfaceClip}>
+                  <Image
+                    source={require('../../assets/circle-glass-dark.png')}
+                    resizeMode="stretch"
+                    style={StyleSheet.absoluteFill}
+                  />
+                </View>
+                <Ionicons
+                  name="close"
+                  size={21}
+                  color={brandColors.glassWhite}
+                  style={styles.foregroundIcon}
+                />
+              </Pressable>
+
+              <View style={styles.previewBadgeGroup}>
+                <View style={styles.previewStatusPill}>
+                  <Ionicons
+                    name={previewStatusIcon.icon}
+                    size={15}
+                    color={previewStatusIcon.color}
+                  />
+                  <Text style={styles.previewBadgeText}>{previewStatusText}</Text>
+                </View>
+                {previewRetentionLabel && (
+                  <View style={styles.previewRetentionPill}>
+                    <Ionicons
+                      name="time-outline"
+                      size={14}
+                      color={brandColors.syncSage}
+                    />
+                    <Text
+                      style={[
+                        styles.previewRetentionText,
+                        tabularNumsStyle,
+                      ]}
+                    >
+                      {previewRetentionLabel}
+                    </Text>
+                  </View>
+                )}
+              </View>
+            </View>
+
+            <View style={styles.previewImageStage}>
+              <Image
+                source={{ uri: previewPhoto.localUri }}
+                resizeMode="contain"
+                fadeDuration={0}
+                style={styles.previewImage}
+              />
+            </View>
+
+            <View
+              style={[
+                styles.previewBottomBar,
+                {
+                  paddingBottom: insets.bottom + spacing.gutterLg,
+                  paddingHorizontal: spacing.pageMargin,
+                },
+              ]}
+            >
+              <Text style={[typography.monoSm, tabularNumsStyle, styles.previewMetaText]}>
+                {formatBytes(previewSizeBytes)} · {previewDateText}
+              </Text>
+
+              <View style={styles.previewActionRow}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Share photo"
+                  disabled={isActionBusy || isClearing}
+                  onPress={() => {
+                    void sharePhotosList([previewPhoto]);
+                  }}
+                  style={({ pressed }) => [
+                    styles.previewActionPill,
+                    styles.circleButtonDark,
+                    pressed && styles.controlPressed,
+                  ]}
+                >
+                  <View pointerEvents="none" style={styles.pillSurfaceClip}>
+                    <Image
+                      source={require('../../assets/pill-glass-clear-base.png')}
+                      resizeMode="stretch"
+                      style={StyleSheet.absoluteFill}
+                    />
+                  </View>
+                  <View style={styles.clearPillContent}>
+                    <Ionicons
+                      name="share-social-outline"
+                      size={18}
+                      color={brandColors.glassWhite}
+                    />
+                    <Text style={[typography.labelLg, { color: brandColors.glassWhite }]}>
+                      Share
+                    </Text>
+                  </View>
+                </Pressable>
+
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Delete local photo"
+                  disabled={isActionBusy || isClearing}
+                  onPress={() => {
+                    confirmDeletePhotos([previewPhoto], () => setPreviewPhotoId(null));
+                  }}
+                  style={({ pressed }) => [
+                    styles.previewActionPill,
+                    styles.circleButtonRose,
+                    pressed && styles.controlPressed,
+                  ]}
+                >
+                  <View pointerEvents="none" style={styles.pillSurfaceClip}>
+                    <Image
+                      source={require('../../assets/circle-glass-rose.png')}
+                      resizeMode="stretch"
+                      style={StyleSheet.absoluteFill}
+                    />
+                  </View>
+                  <View style={styles.clearPillContent}>
+                    <Ionicons
+                      name="trash-outline"
+                      size={18}
+                      color={CANCEL_ROSE}
+                    />
+                    <Text style={[typography.labelLg, { color: CANCEL_ROSE }]}>
+                      Delete
+                    </Text>
+                  </View>
+                </Pressable>
+              </View>
+            </View>
+          </View>
+        );
+      })()}
     </View>
   );
 };
@@ -1363,5 +1664,105 @@ const styles = StyleSheet.create({
   },
   controlPressed: {
     opacity: 0.88,
+  },
+  retentionBadge: {
+    position: 'absolute',
+    left: 6,
+    bottom: 6,
+    backgroundColor: 'rgba(10, 14, 20, 0.74)',
+    borderWidth: 0.75,
+    borderColor: 'rgba(255, 255, 255, 0.18)',
+    borderRadius: radii.full,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  retentionBadgeText: {
+    color: brandColors.glassWhite,
+    fontSize: 10,
+    fontWeight: '600',
+    lineHeight: 13,
+  },
+  previewOverlay: {
+    backgroundColor: 'rgba(6, 9, 13, 0.96)',
+    zIndex: 50,
+    justifyContent: 'space-between',
+  },
+  previewTopBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.gutterMd,
+  },
+  previewBadgeGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.gutterXs,
+    flexShrink: 1,
+  },
+  previewStatusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: radii.full,
+    backgroundColor: 'rgba(255, 255, 255, 0.10)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.16)',
+  },
+  previewBadgeText: {
+    color: brandColors.glassWhite,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  previewRetentionPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: radii.full,
+    backgroundColor: 'rgba(78, 159, 118, 0.16)',
+    borderWidth: 1,
+    borderColor: 'rgba(137, 196, 165, 0.34)',
+  },
+  previewRetentionText: {
+    color: brandColors.syncSage,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  previewImageStage: {
+    flex: 1,
+    paddingVertical: spacing.gutterMd,
+    paddingHorizontal: spacing.gutterXs,
+  },
+  previewImage: {
+    width: '100%',
+    height: '100%',
+  },
+  previewBottomBar: {
+    alignItems: 'center',
+    gap: spacing.gutterMd,
+  },
+  previewMetaText: {
+    color: 'rgba(224, 232, 242, 0.78)',
+    textAlign: 'center',
+  },
+  previewActionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.gutterMd,
+  },
+  previewActionPill: {
+    minWidth: 132,
+    height: DOCK_HEIGHT,
+    borderRadius: DOCK_RADIUS,
+    borderWidth: 1,
+    overflow: 'hidden',
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+    paddingHorizontal: 18,
   },
 });

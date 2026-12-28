@@ -23,10 +23,12 @@ export interface QueuedPhotoRecord {
   retryCount: number;
   createdAt: number;
   updatedAt: number;
+  verifiedAt: number | null;
 }
 
 export type ConnectionStatus = 'Not Connected' | 'Connected';
 export type UploadTimeoutSeconds = 30 | 60 | 120;
+export type CacheRetentionMinutes = 15 | 30 | 60 | 120 | 180 | 0;
 
 export interface CustomHeader {
   name: string;
@@ -49,6 +51,7 @@ export interface AppSettings {
   autoSync: boolean;
   saveToGallery: boolean;
   uploadTimeoutSeconds: UploadTimeoutSeconds;
+  cacheRetentionMinutes: CacheRetentionMinutes;
   mirrorFrontCamera: boolean;
   rememberCameraPrefs: boolean;
   savedAspectRatio: CameraAspectOption;
@@ -108,6 +111,11 @@ export interface DeviceMeResponse {
 export interface RotateTokenResponse {
   deviceToken: string;
   rotatedAt?: string;
+}
+
+export interface UnpairDeviceResponse {
+  unpaired: boolean;
+  deviceId: string;
 }
 
 export interface UploadInitiateRequest {

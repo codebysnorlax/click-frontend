@@ -133,13 +133,24 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
     settings,
     statusDotState,
     statusSummaryText,
+    isServerLive,
+    registerHealthMonitor,
     updateAppSettings,
     acceptCapturedPhoto,
   } = useAppState();
   const isServerConnected =
     settings.isPaired &&
     Boolean(normalizeServerUrl(settings.serverUrl)) &&
-    settings.lastConnectionStatus === 'Connected';
+    settings.lastConnectionStatus === 'Connected' &&
+    isServerLive !== false;
+
+  useEffect(() => {
+    if (!isFocused) {
+      return;
+    }
+    return registerHealthMonitor('camera');
+  }, [isFocused, registerHealthMonitor]);
+
   const [permission, requestPermission] = useCameraPermissions();
 
   const cameraRef = useRef<CameraView | null>(null);

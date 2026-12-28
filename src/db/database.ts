@@ -3,6 +3,7 @@ import * as SQLite from 'expo-sqlite';
 import type { ThemeMode } from '../theme/tokens';
 import type {
   AppSettings,
+  CacheRetentionMinutes,
   CameraAspectOption,
   CameraGridOption,
   ConnectionStatus,
@@ -31,6 +32,7 @@ interface PhotoQueueRow {
   retry_count: number;
   created_at: number;
   updated_at: number;
+  verified_at: number | null;
 }
 
 let dbInstance: SQLite.SQLiteDatabase | null = null;
@@ -65,6 +67,15 @@ function parseUploadTimeoutSeconds(value: string | undefined): UploadTimeoutSeco
   return 60;
 }
 
+function parseCacheRetentionMinutes(value: string | undefined): CacheRetentionMinutes {
+  if (value === undefined || value === '') return 60;
+  const num = Number(value);
+  if (num === 0 || num === 15 || num === 30 || num === 60 || num === 120 || num === 180) {
+    return num;
+  }
+  return 60;
+}
+
 function parseAspectOption(value: string | undefined): CameraAspectOption {
   if (value === 'Full' || value === '9:16' || value === '3:4' || value === '1:1') {
     return value;
@@ -89,6 +100,7 @@ function mapPhotoRow(row: PhotoQueueRow): QueuedPhotoRecord {
     retryCount: row.retry_count,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    verifiedAt: row.verified_at ?? null,
   };
 }
 
@@ -118,11 +130,17 @@ async function ensureDatabase(): Promise<SQLite.SQLiteDatabase> {
           error_message TEXT,
           retry_count INTEGER NOT NULL DEFAULT 0,
           created_at INTEGER NOT NULL,
-          updated_at INTEGER NOT NULL
+          updated_at INTEGER NOT NULL,
+          verified_at INTEGER
         );
         CREATE INDEX IF NOT EXISTS idx_photo_queue_status_created
           ON photo_queue (status, created_at);
       `);
+
+      const columns = await db.getAllAsync<{ name: string }>('PRAGMA table_info(photo_queue)');
+      if (!columns.some((col) => col.name === 'verified_at')) {
+        await db.execAsync('ALTER TABLE photo_queue ADD COLUMN verified_at INTEGER');
+      }
 
       const defaultEntries: [string, string][] = [
         ['theme', 'dark'],
@@ -138,6 +156,7 @@ async function ensureDatabase(): Promise<SQLite.SQLiteDatabase> {
         ['auto_sync', 'true'],
         ['save_to_gallery', 'false'],
         ['upload_timeout_seconds', '60'],
+        ['cache_retention_minutes', '60'],
         ['mirror_front_camera', 'true'],
         ['remember_camera_prefs', 'true'],
         ['saved_aspect_ratio', '3:4'],
@@ -207,6 +226,7 @@ export async function getSettings(): Promise<AppSettings> {
     autoSync: parseBoolean(map.get('auto_sync'), true),
     saveToGallery: parseBoolean(map.get('save_to_gallery'), false),
     uploadTimeoutSeconds: parseUploadTimeoutSeconds(map.get('upload_timeout_seconds')),
+    cacheRetentionMinutes: parseCacheRetentionMinutes(map.get('cache_retention_minutes')),
     mirrorFrontCamera: parseBoolean(map.get('mirror_front_camera'), true),
     rememberCameraPrefs: parseBoolean(map.get('remember_camera_prefs'), true),
     savedAspectRatio: parseAspectOption(map.get('saved_aspect_ratio')),
@@ -250,6 +270,9 @@ export async function updateSettings(partial: Partial<AppSettings>): Promise<App
   }
   if (partial.uploadTimeoutSeconds !== undefined) {
     entries.push(['upload_timeout_seconds', String(partial.uploadTimeoutSeconds)]);
+  }
+  if (partial.cacheRetentionMinutes !== undefined) {
+    entries.push(['cache_retention_minutes', String(partial.cacheRetentionMinutes)]);
   }
   if (partial.mirrorFrontCamera !== undefined) {
     entries.push(['mirror_front_camera', String(partial.mirrorFrontCamera)]);
@@ -300,15 +323,19 @@ export async function updateSettings(partial: Partial<AppSettings>): Promise<App
 }
 
 export async function insertPhoto(
-  record: Omit<QueuedPhotoRecord, 'updatedAt'> & { updatedAt?: number }
+  record: Omit<QueuedPhotoRecord, 'updatedAt' | 'verifiedAt'> & {
+    updatedAt?: number;
+    verifiedAt?: number | null;
+  }
 ): Promise<QueuedPhotoRecord> {
   const db = await ensureDatabase();
   const updatedAt = record.updatedAt ?? record.createdAt;
+  const verifiedAt = record.verifiedAt ?? null;
   await db.runAsync(
     `INSERT INTO photo_queue (
       id, local_uri, file_name, size_bytes, sha256, status,
-      server_upload_id, error_message, retry_count, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      server_upload_id, error_message, retry_count, created_at, updated_at, verified_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       record.id,
       record.localUri,
@@ -321,12 +348,14 @@ export async function insertPhoto(
       record.retryCount,
       record.createdAt,
       updatedAt,
+      verifiedAt,
     ]
   );
 
   return {
     ...record,
     updatedAt,
+    verifiedAt,
   };
 }
 
@@ -337,6 +366,7 @@ export async function updatePhotoStatus(
     serverUploadId?: string | null;
     errorMessage?: string | null;
     incrementRetry?: boolean;
+    verifiedAt?: number | null;
   }
 ): Promise<void> {
   const db = await ensureDatabase();
@@ -349,12 +379,14 @@ export async function updatePhotoStatus(
   const nextErrorMessage =
     options?.errorMessage !== undefined ? options.errorMessage : existing.errorMessage;
   const nextRetryCount = options?.incrementRetry ? existing.retryCount + 1 : existing.retryCount;
+  const nextVerifiedAt =
+    options?.verifiedAt !== undefined ? options.verifiedAt : existing.verifiedAt;
 
   await db.runAsync(
     `UPDATE photo_queue
-     SET status = ?, server_upload_id = ?, error_message = ?, retry_count = ?, updated_at = ?
+     SET status = ?, server_upload_id = ?, error_message = ?, retry_count = ?, updated_at = ?, verified_at = ?
      WHERE id = ?`,
-    [status, nextServerUploadId, nextErrorMessage, nextRetryCount, now, id]
+    [status, nextServerUploadId, nextErrorMessage, nextRetryCount, now, nextVerifiedAt, id]
   );
 }
 
@@ -391,6 +423,15 @@ export async function getClearablePhotos(): Promise<QueuedPhotoRecord[]> {
   return rows.map(mapPhotoRow);
 }
 
+export async function getExpiredVerifiedPhotos(cutoffMs: number): Promise<QueuedPhotoRecord[]> {
+  const db = await ensureDatabase();
+  const rows = await db.getAllAsync<PhotoQueueRow>(
+    "SELECT * FROM photo_queue WHERE status = 'SERVER_VERIFIED' AND COALESCE(verified_at, updated_at) <= ? ORDER BY created_at ASC",
+    [cutoffMs]
+  );
+  return rows.map(mapPhotoRow);
+}
+
 export async function deletePhotoRecord(id: string): Promise<void> {
   const db = await ensureDatabase();
   await db.runAsync('DELETE FROM photo_queue WHERE id = ?', [id]);
@@ -421,11 +462,15 @@ export async function getSyncStats(): Promise<SyncStats> {
   for (const row of counts) {
     if (row.status === 'QUEUED' || row.status === 'ACCEPTED') {
       waitingCount += row.cnt;
-    } else if (row.status === 'UPLOADING' || row.status === 'SERVER_VERIFIED') {
+    } else if (row.status === 'UPLOADING') {
       uploadingCount += row.cnt;
     } else if (row.status === 'FAILED') {
       failedCount += row.cnt;
-    } else if (row.status === 'COMPLETED' || row.status === 'LOCAL_CLEANUP') {
+    } else if (
+      row.status === 'SERVER_VERIFIED' ||
+      row.status === 'COMPLETED' ||
+      row.status === 'LOCAL_CLEANUP'
+    ) {
       completedRowCount += row.cnt;
     }
   }

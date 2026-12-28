@@ -7,6 +7,7 @@ import type {
   PairDeviceRequest,
   PairDeviceResponse,
   RotateTokenResponse,
+  UnpairDeviceResponse,
   UploadInitiateRequest,
   UploadInitiateResponse,
   UploadStatusResponse,
@@ -308,7 +309,8 @@ async function executeDeviceAuthRequest<T>(
   method: 'GET' | 'POST',
   serverUrl: string,
   fallbackServerUrl: string | undefined,
-  missingTokenError: string
+  missingTokenError: string,
+  timeoutMs = METADATA_TIMEOUT_MS
 ): Promise<ApiResult<T>> {
   const baseUrl = normalizeServerUrl(serverUrl);
   if (!baseUrl) {
@@ -339,7 +341,7 @@ async function executeDeviceAuthRequest<T>(
       method,
       headers,
     },
-    METADATA_TIMEOUT_MS
+    timeoutMs
   );
 
   if (!primaryRes.ok && (primaryRes.code === 'NETWORK' || primaryRes.code === 'TIMEOUT')) {
@@ -351,7 +353,7 @@ async function executeDeviceAuthRequest<T>(
           method,
           headers,
         },
-        METADATA_TIMEOUT_MS
+        timeoutMs
       );
     }
   }
@@ -397,6 +399,20 @@ export async function rotateDeviceToken(
   }
 
   return result;
+}
+
+export async function unpairDevice(
+  serverUrl: string,
+  fallbackServerUrl?: string
+): Promise<ApiResult<UnpairDeviceResponse>> {
+  return executeDeviceAuthRequest<UnpairDeviceResponse>(
+    '/api/v1/devices/unpair',
+    'POST',
+    serverUrl,
+    fallbackServerUrl,
+    'No active device token found.',
+    3000
+  );
 }
 
 const UNPAIRED_DEVICE_ERROR = "This device isn't paired with a server.";
@@ -690,4 +706,108 @@ export async function probeReachableServerUrl(
         });
     });
   });
+}
+
+async function attemptHealthPing(
+  baseUrl: string,
+  headers: Record<string, string>,
+  timeoutMs: number
+): Promise<
+  | { ok: true; pingMs: number }
+  | { ok: false; isNetworkOrTimeout: boolean; error: string }
+> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const nowFn =
+    typeof globalThis.performance?.now === 'function'
+      ? () => globalThis.performance.now()
+      : () => Date.now();
+  const startedAt = nowFn();
+
+  try {
+    const res = await fetch(`${baseUrl}/health`, {
+      method: 'GET',
+      headers,
+      signal: controller.signal,
+    });
+    const elapsed = nowFn() - startedAt;
+    const pingMs = Math.min(999, Math.max(0, Math.round(elapsed)));
+    if (res.status === 200) {
+      return { ok: true, pingMs };
+    }
+    return {
+      ok: false,
+      isNetworkOrTimeout: false,
+      error: formatHttpStatusError(res.status),
+    };
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      return {
+        ok: false,
+        isNetworkOrTimeout: true,
+        error: 'Connection timed out. Make sure the server is running and reachable.',
+      };
+    }
+    return {
+      ok: false,
+      isNetworkOrTimeout: true,
+      error: formatNetworkError(
+        err,
+        "Couldn't reach the server. Check your connection and server URL."
+      ),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function pingServerHealth(
+  serverUrl: string,
+  fallbackServerUrl?: string,
+  timeoutMs = 2500
+): Promise<{ ok: boolean; pingMs: number | null; usedFallback?: boolean; error?: string }> {
+  const baseUrl = normalizeServerUrl(serverUrl);
+  if (!baseUrl) {
+    return {
+      ok: false,
+      pingMs: null,
+      error: UNCONFIGURED_URL_ERROR,
+    };
+  }
+
+  const headers = await buildRequestHeaders({ Accept: 'application/json' });
+  const primary = await attemptHealthPing(baseUrl, headers, timeoutMs);
+  if (primary.ok) {
+    return {
+      ok: true,
+      pingMs: primary.pingMs,
+      usedFallback: false,
+    };
+  }
+
+  if (primary.isNetworkOrTimeout) {
+    const fallbackBase = fallbackServerUrl ? normalizeServerUrl(fallbackServerUrl) : null;
+    if (fallbackBase && fallbackBase !== baseUrl) {
+      const fallback = await attemptHealthPing(fallbackBase, headers, timeoutMs);
+      if (fallback.ok) {
+        return {
+          ok: true,
+          pingMs: fallback.pingMs,
+          usedFallback: true,
+        };
+      }
+      return {
+        ok: false,
+        pingMs: null,
+        usedFallback: true,
+        error: fallback.error,
+      };
+    }
+  }
+
+  return {
+    ok: false,
+    pingMs: null,
+    error: primary.error,
+  };
 }

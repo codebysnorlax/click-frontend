@@ -1,5 +1,8 @@
 import * as Network from 'expo-network';
 import {
+  deletePhotoRecord,
+  getClearablePhotos,
+  getExpiredVerifiedPhotos,
   getPendingUploadPhotos,
   getSettings,
   incrementUploadedCount,
@@ -25,6 +28,7 @@ export interface SyncScheduler {
 
 const listeners = new Set<() => void>();
 let activeRun: Promise<void> | null = null;
+let pruneRun: Promise<number> | null = null;
 let isSyncing = false;
 
 function notifyListeners(): void {
@@ -35,6 +39,76 @@ function notifyListeners(): void {
       // Ignore subscriber errors
     }
   }
+}
+
+/**
+ * Deletes local cached copies ONLY for SERVER_VERIFIED photos whose cache retention
+ * period has elapsed. Never touches unsynced photos (`QUEUED`, `UPLOADING`, `FAILED`, `ACCEPTED`).
+ */
+export async function pruneExpiredVerifiedPhotos(): Promise<number> {
+  if (pruneRun) {
+    return pruneRun;
+  }
+
+  pruneRun = (async () => {
+    const settings = await getSettings();
+    const retentionMinutes = settings.cacheRetentionMinutes;
+    if (retentionMinutes === 0) {
+      return 0;
+    }
+
+    const cutoffMs = Date.now() - retentionMinutes * 60_000;
+    const candidates = await getExpiredVerifiedPhotos(cutoffMs);
+    let prunedCount = 0;
+
+    for (const photo of candidates) {
+      if (photo.status !== 'SERVER_VERIFIED') {
+        continue;
+      }
+      const verifiedAt = photo.verifiedAt ?? photo.updatedAt;
+      if (verifiedAt > cutoffMs) {
+        continue;
+      }
+      deleteTempFile(photo.localUri);
+      await updatePhotoStatus(photo.id, 'LOCAL_CLEANUP', { errorMessage: null });
+      prunedCount += 1;
+    }
+
+    if (prunedCount > 0) {
+      notifyListeners();
+    }
+    return prunedCount;
+  })().finally(() => {
+    pruneRun = null;
+  });
+
+  return pruneRun;
+}
+
+/**
+ * Manually removes only verified/completed backed-up local cache files without
+ * double-counting `uploadedCount`. Unsynced photos are strictly preserved.
+ */
+export async function clearSyncedTempPhotos(): Promise<{
+  clearedCount: number;
+  protectedCount: number;
+}> {
+  const clearable = await getClearablePhotos();
+  let clearedCount = 0;
+
+  for (const item of clearable) {
+    if (item.status !== 'SERVER_VERIFIED' && item.status !== 'COMPLETED') {
+      continue;
+    }
+    deleteTempFile(item.localUri);
+    await deletePhotoRecord(item.id);
+    clearedCount += 1;
+  }
+
+  const remainingPending = await getPendingUploadPhotos();
+  const protectedCount = remainingPending.length;
+  notifyListeners();
+  return { clearedCount, protectedCount };
 }
 
 async function checkNetworkAllowed(
@@ -197,26 +271,19 @@ async function uploadSinglePhoto(
     }
   }
 
-  // Strictly gate local file deletion on explicit SERVER_VERIFIED durable confirmation
+  // Strictly mark SERVER_VERIFIED and record verifiedAt; defer file deletion to retention pruning
   if (finalStatus === 'SERVER_VERIFIED') {
+    const verifiedAt = Date.now();
     await updatePhotoStatus(photo.id, 'SERVER_VERIFIED', {
       serverUploadId: uploadId,
       errorMessage: null,
-    });
-    deleteTempFile(photo.localUri);
-    await updatePhotoStatus(photo.id, 'COMPLETED', {
-      serverUploadId: uploadId,
-      errorMessage: null,
+      verifiedAt,
     });
     await incrementUploadedCount(1);
-    await updatePhotoStatus(photo.id, 'LOCAL_CLEANUP', {
-      serverUploadId: uploadId,
-      errorMessage: null,
-    });
     await updateSettings({
       lastConnectionStatus: 'Connected',
       lastConnectionError: null,
-      lastServerConnectionAt: Date.now(),
+      lastServerConnectionAt: verifiedAt,
     });
   } else {
     await updatePhotoStatus(photo.id, 'FAILED', {
@@ -291,6 +358,7 @@ async function runSyncBatch(): Promise<void> {
       }
     }
   } finally {
+    await pruneExpiredVerifiedPhotos();
     isSyncing = false;
     activeRun = null;
     notifyListeners();
