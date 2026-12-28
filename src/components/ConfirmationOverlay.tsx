@@ -42,6 +42,7 @@ export interface PendingCapture extends AcceptedTempCapture {
   photoWidth?: number;
   photoHeight?: number;
   fallbackUri?: string;
+  previewTempUri?: string;
   captureRotationDeg?: 0 | 90 | -90;
 }
 
@@ -91,8 +92,8 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
     height: number;
   } | null>(null);
   const [pillWidth, setPillWidth] = useState(0);
+  const pillWidthRef = useRef(0);
   const [isSettling, setIsSettling] = useState(false);
-  const [previewLoadedForId, setPreviewLoadedForId] = useState<string | null>(null);
   const [useFallbackUri, setUseFallbackUri] = useState(false);
 
   const containerWidth = containerBounds?.width ?? screenWidth;
@@ -480,7 +481,6 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
       liquidStartedForIdRef.current = null;
       cardOpacity.value = 0;
       setIsSettling(false);
-      setPreviewLoadedForId(null);
       setUseFallbackUri(false);
       return;
     }
@@ -490,7 +490,6 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
     extractedForIdRef.current = null;
     liquidStartedForIdRef.current = null;
     setIsSettling(false);
-    setPreviewLoadedForId(null);
     setUseFallbackUri(false);
 
     // Keep card invisible until decoded JPEG fires onLoad, pre-aligned to sourceRect
@@ -532,21 +531,28 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
     pillsTranslateY,
   ]);
 
-  // Start the native-driven rounded liquid capsule slide once pillWidth is measured and preview image loaded
+  const startLiquidAnimation = useCallback(
+    (captureId: string, width: number) => {
+      if (width <= 0 || liquidStartedForIdRef.current === captureId) {
+        return;
+      }
+      liquidStartedForIdRef.current = captureId;
+      liquidTranslateX.value = -width;
+      liquidTranslateX.value = withTiming(0, {
+        duration: CONFIRMATION_DURATION_MS,
+        easing: Easing.linear,
+      });
+    },
+    [liquidTranslateX]
+  );
+
+  // Start liquid capsule once pillWidth is measured if preview image already loaded
   useEffect(() => {
-    if (!capture || pillWidth <= 0 || previewLoadedForId !== capture.id) {
+    if (!capture || pillWidth <= 0 || extractedForIdRef.current !== capture.id) {
       return;
     }
-    if (liquidStartedForIdRef.current === capture.id) {
-      return;
-    }
-    liquidStartedForIdRef.current = capture.id;
-    liquidTranslateX.value = -pillWidth;
-    liquidTranslateX.value = withTiming(0, {
-      duration: CONFIRMATION_DURATION_MS,
-      easing: Easing.linear,
-    });
-  }, [capture, liquidTranslateX, pillWidth, previewLoadedForId]);
+    startLiquidAnimation(capture.id, pillWidth);
+  }, [capture, pillWidth, startLiquidAnimation]);
 
   // Trigger GPU-only spring extraction and 5s review window once the decoded JPEG is ready
   const handlePreviewImageLoad = useCallback(() => {
@@ -558,7 +564,7 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
       return;
     }
     extractedForIdRef.current = capture.id;
-    setPreviewLoadedForId(capture.id);
+    startLiquidAnimation(capture.id, pillWidthRef.current);
 
     if (timeoutRef.current) {
       clearTimeout(timeoutRef.current);
@@ -603,6 +609,7 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
     cardTranslateY,
     pillsOpacity,
     pillsTranslateY,
+    startLiquidAnimation,
   ]);
   handlePreviewImageLoadRef.current = handlePreviewImageLoad;
 
@@ -620,6 +627,7 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
   const handleDonePillLayout = useCallback((event: LayoutChangeEvent) => {
     const nextWidth = Math.round(event.nativeEvent.layout.width);
     if (nextWidth > 0) {
+      pillWidthRef.current = nextWidth;
       setPillWidth((prev) => (prev === nextWidth ? prev : nextWidth));
     }
   }, []);

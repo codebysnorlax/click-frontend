@@ -3,6 +3,7 @@ import {
   Animated,
   AppState,
   Easing,
+  findNodeHandle,
   LayoutChangeEvent,
   PanResponder,
   StyleSheet,
@@ -12,11 +13,17 @@ import {
 } from 'react-native';
 import { CameraView, CameraType, CameraRatio, useCameraPermissions } from 'expo-camera';
 import * as Crypto from 'expo-crypto';
+import { Paths } from 'expo-file-system';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import {
+  capturePreviewAsync,
+  flipJpegHorizontalAsync,
+  isInstantPreviewAvailable,
+} from '../../modules/instant-preview-snapshot';
 import { AmbientCanvas } from '../components/AmbientCanvas';
 import { CameraOptionsMenu } from '../components/CameraOptionsMenu';
 import {
@@ -33,7 +40,6 @@ import { useAppState } from '../context/AppStateContext';
 import { normalizeServerUrl } from '../services/apiClient';
 import {
   deleteTempFile,
-  getTempDirectory,
   moveCaptureToTemp,
   type TempCaptureResult,
 } from '../services/storageService';
@@ -167,7 +173,15 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   const pinchStartDistRef = useRef<number | null>(null);
   const pinchStartZoomRef = useRef(0);
   const zoomHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingMovesRef = useRef<Map<string, Promise<TempCaptureResult>>>(new Map());
+  const pendingMovesRef = useRef<
+    Map<
+      string,
+      Promise<
+        | { ok: true; result: TempCaptureResult; width?: number; height?: number }
+        | { ok: false; reason: 'STALE_SESSION' | 'CAPTURE_TIMEOUT' | 'FAILED' }
+      >
+    >
+  >(new Map());
   const cameraSessionIdRef = useRef(0);
   const mountRetryUsedRef = useRef(false);
   const mountRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -416,38 +430,15 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
     }
   }, []);
 
-  const measureViewfinderRect = useCallback((): Promise<SourceRect> => {
+  const getViewfinderRectSync = useCallback((): SourceRect => {
     const rootWidth = rootSizeRef.current?.width ?? screenWidth;
     const rootHeight = rootSizeRef.current?.height ?? screenHeight;
-    const fallback: SourceRect = {
+    return {
       x: (rootWidth - viewfinderDimensions.width) / 2,
       y: (rootHeight - viewfinderDimensions.height) / 2,
       width: viewfinderDimensions.width,
       height: viewfinderDimensions.height,
     };
-
-    return new Promise((resolve) => {
-      const node = viewfinderRef.current;
-      const rootNode = rootRef.current;
-      if (!node || !rootNode || typeof node.measureLayout !== 'function') {
-        resolve(fallback);
-        return;
-      }
-
-      node.measureLayout(
-        rootNode,
-        (x, y, width, height) => {
-          if (width > 0 && height > 0) {
-            resolve({ x, y, width, height });
-          } else {
-            resolve(fallback);
-          }
-        },
-        () => {
-          resolve(fallback);
-        }
-      );
-    });
   }, [
     screenHeight,
     screenWidth,
@@ -463,78 +454,147 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
     }
 
     const sessionId = cameraSessionIdRef.current;
+    const captureId = Crypto.randomUUID();
+    const captureRotationDeg = deviceOrientationRef.current;
+    const currentFacing = facing;
+    const useInstantPreview = isInstantPreviewAvailable();
+    const viewTag = findNodeHandle(viewfinderRef.current) ?? undefined;
+
     setCaptureError(null);
     triggerShutterEffects();
 
-    let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
-    try {
-      const capturePromise = cameraRef.current.takePictureAsync({
-        quality: 1,
-        skipProcessing: facing === 'back',
-        shutterSound: false,
-      });
-      const timeoutPromise = new Promise<never>((_, reject) => {
-        timeoutHandle = setTimeout(() => {
-          reject(new Error('CAPTURE_TIMEOUT'));
-        }, 6000);
-      });
-
-      const [sourceRect, photo] = await Promise.all([
-        measureViewfinderRect(),
-        Promise.race([capturePromise, timeoutPromise]),
-      ]);
-
-      if (sessionId !== cameraSessionIdRef.current) {
-        if (photo?.uri) {
-          deleteTempFile(photo.uri);
+    const captureFullResWithTimeout = async () => {
+      let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+      try {
+        const capturePromise = cameraRef.current!.takePictureAsync({
+          quality: 1,
+          skipProcessing: currentFacing === 'back' || useInstantPreview,
+          shutterSound: false,
+        });
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          timeoutHandle = setTimeout(() => {
+            reject(new Error('CAPTURE_TIMEOUT'));
+          }, 6000);
+        });
+        const photo = await Promise.race([capturePromise, timeoutPromise]);
+        if (!photo?.uri) {
+          throw new Error('CAPTURE_FAILED');
         }
+        return photo;
+      } finally {
+        if (timeoutHandle) {
+          clearTimeout(timeoutHandle);
+        }
+      }
+    };
+
+    const finalizeFullRes = async (
+      fullResPromise: Promise<{ uri: string; width?: number; height?: number }>
+    ): Promise<
+      | { ok: true; result: TempCaptureResult; width?: number; height?: number }
+      | { ok: false; reason: 'STALE_SESSION' | 'CAPTURE_TIMEOUT' | 'FAILED' }
+    > => {
+      try {
+        const photo = await fullResPromise;
+        if (sessionId !== cameraSessionIdRef.current) {
+          deleteTempFile(photo.uri);
+          return { ok: false, reason: 'STALE_SESSION' };
+        }
+
+        let sourceForTemp = photo.uri;
+        if (useInstantPreview && currentFacing === 'front') {
+          const flippedDestUri = `${Paths.cache.uri.replace(
+            /\/+$/,
+            ''
+          )}/click_flipped_${captureId}.jpg`;
+          const flippedUri = await flipJpegHorizontalAsync(photo.uri, flippedDestUri);
+          if (flippedUri !== photo.uri) {
+            deleteTempFile(photo.uri);
+          }
+          sourceForTemp = flippedUri;
+        }
+
+        const tempFile = await moveCaptureToTemp(sourceForTemp, captureId);
+        return {
+          ok: true,
+          result: tempFile,
+          width: photo.width,
+          height: photo.height,
+        };
+      } catch (err) {
+        if (err instanceof Error && err.message === 'CAPTURE_TIMEOUT') {
+          return { ok: false, reason: 'CAPTURE_TIMEOUT' };
+        }
+        return { ok: false, reason: 'FAILED' };
+      }
+    };
+
+    try {
+      const sourceRect = getViewfinderRectSync();
+
+      if (useInstantPreview) {
+        const preview = await capturePreviewAsync(viewTag);
+
+        if (sessionId !== cameraSessionIdRef.current) {
+          if (preview?.uri) {
+            deleteTempFile(preview.uri);
+          }
+          captureLockRef.current = false;
+          setIsCapturing(false);
+          return;
+        }
+
+        if (preview?.uri) {
+          const backgroundOutcomePromise = finalizeFullRes(captureFullResWithTimeout());
+          pendingMovesRef.current.set(captureId, backgroundOutcomePromise);
+
+          setPendingCapture({
+            id: captureId,
+            fileName: `${captureId}.jpg`,
+            localUri: preview.uri,
+            previewTempUri: preview.uri,
+            sizeBytes: 0,
+            sourceRect,
+            photoWidth: preview.width,
+            photoHeight: preview.height,
+            captureRotationDeg,
+          });
+          return;
+        }
+      }
+
+      // Fallback path (Expo Go or PreviewView bitmap unavailable)
+      const outcome = await finalizeFullRes(captureFullResWithTimeout());
+      if (!outcome.ok) {
         captureLockRef.current = false;
-        setIsCapturing(false);
+        if (outcome.reason === 'CAPTURE_TIMEOUT') {
+          setCaptureError('Camera took too long to respond. Resetting camera...');
+          setCameraRecoveryNonce((prev) => prev + 1);
+        } else if (outcome.reason !== 'STALE_SESSION') {
+          setCaptureError("Couldn't capture the photo. Try again.");
+        }
         return;
       }
 
-      if (!photo?.uri) {
-        captureLockRef.current = false;
-        setCaptureError("Couldn't capture the photo. Try again.");
-        return;
-      }
-
-      const captureId = Crypto.randomUUID();
-      const captureRotationDeg = deviceOrientationRef.current;
-      const movePromise = moveCaptureToTemp(photo.uri, captureId);
-      pendingMovesRef.current.set(captureId, movePromise);
-
+      pendingMovesRef.current.set(captureId, Promise.resolve(outcome));
       setPendingCapture({
-        id: captureId,
-        fileName: `${captureId}.jpg`,
-        localUri: photo.uri,
-        fallbackUri: `${getTempDirectory().uri.replace(/\/+$/, '')}/${captureId}.jpg`,
-        sizeBytes: 0,
+        ...outcome.result,
         sourceRect,
-        photoWidth: photo.width,
-        photoHeight: photo.height,
+        photoWidth: outcome.width,
+        photoHeight: outcome.height,
         captureRotationDeg,
       });
-    } catch (err) {
+    } catch {
       captureLockRef.current = false;
-      setIsCapturing(false);
-      if (err instanceof Error && err.message === 'CAPTURE_TIMEOUT') {
-        setCaptureError('Camera took too long to respond. Resetting camera...');
-        setCameraRecoveryNonce((prev) => prev + 1);
-      } else {
-        setCaptureError("Couldn't capture the photo. Try again.");
-      }
+      setCaptureError("Couldn't capture the photo. Try again.");
     } finally {
-      if (timeoutHandle) {
-        clearTimeout(timeoutHandle);
-      }
       setIsCapturing(false);
       setCountdownRemaining(null);
     }
   }, [
     cameraReady,
     facing,
-    measureViewfinderRect,
+    getViewfinderRectSync,
     pendingCapture,
     triggerShutterEffects,
   ]);
@@ -586,18 +646,21 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
     setPendingCapture(null);
     captureLockRef.current = false;
 
-    const movePromise = pendingMovesRef.current.get(capture.id);
-    pendingMovesRef.current.delete(capture.id);
+    if (capture.previewTempUri) {
+      deleteTempFile(capture.previewTempUri);
+    }
+    if (capture.localUri && capture.localUri !== capture.previewTempUri) {
+      deleteTempFile(capture.localUri);
+    }
 
-    deleteTempFile(capture.localUri);
-    if (movePromise) {
-      void movePromise
-        .then((tempFile) => {
-          deleteTempFile(tempFile.localUri);
-        })
-        .catch(() => {
-          deleteTempFile(capture.localUri);
-        });
+    const outcomePromise = pendingMovesRef.current.get(capture.id);
+    pendingMovesRef.current.delete(capture.id);
+    if (outcomePromise) {
+      void outcomePromise.then((outcome) => {
+        if (outcome.ok) {
+          deleteTempFile(outcome.result.localUri);
+        }
+      });
     }
   }, []);
 
@@ -606,20 +669,37 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
       setPendingCapture(null);
       captureLockRef.current = false;
 
-      const movePromise = pendingMovesRef.current.get(capture.id);
+      if (capture.previewTempUri) {
+        deleteTempFile(capture.previewTempUri);
+      }
+
+      const outcomePromise = pendingMovesRef.current.get(capture.id);
       pendingMovesRef.current.delete(capture.id);
 
-      let finalizedCapture: TempCaptureResult = capture;
-      if (movePromise) {
-        try {
-          finalizedCapture = await movePromise;
-        } catch {
+      if (!outcomePromise) {
+        if (capture.previewTempUri) {
           setCaptureError("Couldn't save the captured photo. Try again.");
           return;
         }
+        const result = await acceptCapturedPhoto(capture);
+        if (result.galleryError) {
+          setCaptureError(result.galleryError);
+        }
+        return;
       }
 
-      const result = await acceptCapturedPhoto(finalizedCapture);
+      const outcome = await outcomePromise;
+      if (!outcome.ok) {
+        if (outcome.reason === 'CAPTURE_TIMEOUT') {
+          setCaptureError('Camera took too long to respond. Resetting camera...');
+          setCameraRecoveryNonce((prev) => prev + 1);
+        } else if (outcome.reason !== 'STALE_SESSION') {
+          setCaptureError("Couldn't save the captured photo. Try again.");
+        }
+        return;
+      }
+
+      const result = await acceptCapturedPhoto(outcome.result);
       if (result.galleryError) {
         setCaptureError(result.galleryError);
       }
