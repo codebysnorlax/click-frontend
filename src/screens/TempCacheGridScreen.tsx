@@ -96,6 +96,112 @@ function getStatusIcon(status: PhotoLifecycleState): {
   }
 }
 
+type TimelineListItem =
+  | {
+      type: 'header';
+      key: string;
+      sectionKey: string;
+      label: string;
+      count: number;
+      collapsed: boolean;
+      isFirst: boolean;
+    }
+  | { type: 'row'; key: string; items: QueuedPhotoRecord[] };
+
+function getTimelineBucket(
+  timestampMs: number,
+  now: Date
+): { key: string; label: string } {
+  const d = new Date(timestampMs);
+  const startOfToday = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate()
+  ).getTime();
+  const startOfPhotoDay = new Date(
+    d.getFullYear(),
+    d.getMonth(),
+    d.getDate()
+  ).getTime();
+
+  const diffDays = Math.floor((startOfToday - startOfPhotoDay) / 86_400_000);
+  if (diffDays <= 0) {
+    return { key: 'today', label: 'Today' };
+  }
+  if (diffDays === 1) {
+    return { key: 'yesterday', label: 'Yesterday' };
+  }
+  if (diffDays < 7) {
+    return { key: 'this-week', label: 'This Week' };
+  }
+  if (diffDays < 30) {
+    return { key: 'past-month', label: 'Past Month' };
+  }
+
+  const monthsAgo =
+    (now.getFullYear() - d.getFullYear()) * 12 + (now.getMonth() - d.getMonth());
+  if (monthsAgo <= 1) {
+    return { key: 'past-month', label: 'Past Month' };
+  }
+  if (monthsAgo < 12) {
+    return { key: `months-${monthsAgo}`, label: `${monthsAgo} Months Ago` };
+  }
+
+  const yearsAgo = Math.floor(monthsAgo / 12);
+  if (yearsAgo === 1) {
+    return { key: 'year-1', label: '1 Year Ago' };
+  }
+  return { key: `years-${yearsAgo}`, label: `${yearsAgo} Years Ago` };
+}
+
+function buildTimelineItems(
+  photos: QueuedPhotoRecord[],
+  collapsedSections: Set<string>
+): TimelineListItem[] {
+  if (photos.length === 0) return [];
+
+  const sorted = [...photos].sort((a, b) => b.createdAt - a.createdAt);
+  const now = new Date();
+
+  const sections: { key: string; label: string; photos: QueuedPhotoRecord[] }[] = [];
+  for (const photo of sorted) {
+    const bucket = getTimelineBucket(photo.createdAt, now);
+    const last = sections[sections.length - 1];
+    if (last && last.key === bucket.key) {
+      last.photos.push(photo);
+    } else {
+      sections.push({ key: bucket.key, label: bucket.label, photos: [photo] });
+    }
+  }
+
+  const listItems: TimelineListItem[] = [];
+  sections.forEach((section, sectionIdx) => {
+    const collapsed = collapsedSections.has(section.key);
+    listItems.push({
+      type: 'header',
+      key: `header-${section.key}`,
+      sectionKey: section.key,
+      label: section.label,
+      count: section.photos.length,
+      collapsed,
+      isFirst: sectionIdx === 0,
+    });
+    if (collapsed) {
+      return;
+    }
+    for (let i = 0; i < section.photos.length; i += 3) {
+      const rowItems = section.photos.slice(i, i + 3);
+      listItems.push({
+        type: 'row',
+        key: `row-${section.key}-${i}`,
+        items: rowItems,
+      });
+    }
+  });
+
+  return listItems;
+}
+
 export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
   const insets = useSafeAreaInsets();
   const { width: windowWidth } = useWindowDimensions();
@@ -146,6 +252,27 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
   const realPhotos = useMemo(
     () => cachedPhotos.filter((item) => tempFileExists(item.localUri)),
     [cachedPhotos]
+  );
+
+  const [collapsedSections, setCollapsedSections] = useState<Set<string>>(
+    () => new Set()
+  );
+
+  const toggleSection = useCallback((sectionKey: string) => {
+    setCollapsedSections((prev) => {
+      const next = new Set(prev);
+      if (next.has(sectionKey)) {
+        next.delete(sectionKey);
+      } else {
+        next.add(sectionKey);
+      }
+      return next;
+    });
+  }, []);
+
+  const timelineItems = useMemo(
+    () => buildTimelineItems(realPhotos, collapsedSections),
+    [realPhotos, collapsedSections]
   );
 
   const selectedPhotos = useMemo(
@@ -627,6 +754,52 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
     );
   };
 
+  const renderTimelineItem = ({ item }: { item: TimelineListItem }) => {
+    if (item.type === 'header') {
+      return (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`${item.label}, ${item.count} ${
+            item.count === 1 ? 'photo' : 'photos'
+          }`}
+          accessibilityState={{ expanded: !item.collapsed }}
+          onPress={() => toggleSection(item.sectionKey)}
+          hitSlop={6}
+          style={({ pressed }) => [
+            styles.timelineHeaderRow,
+            !item.isFirst && styles.timelineHeaderSpacing,
+            pressed && { opacity: 0.7 },
+          ]}
+        >
+          <Ionicons
+            name={item.collapsed ? 'chevron-forward' : 'chevron-down'}
+            size={14}
+            color={theme.onSurfaceVariant}
+          />
+          <Text style={[typography.labelMd, { color: theme.onSurfaceVariant }]}>
+            {item.collapsed ? `${item.label} (${item.count})` : item.label}
+          </Text>
+          <View
+            style={[
+              styles.timelineDottedRule,
+              { borderColor: theme.outline },
+            ]}
+          />
+        </Pressable>
+      );
+    }
+
+    return (
+      <View style={styles.gridRow}>
+        {item.items.map((photo) => (
+          <React.Fragment key={photo.id}>
+            {renderTile({ item: photo })}
+          </React.Fragment>
+        ))}
+      </View>
+    );
+  };
+
   const clearDisabled = realPhotos.length === 0 || isClearing || isActionBusy;
 
   return (
@@ -770,12 +943,10 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
           </View>
         ) : (
           <FlatList
-            data={realPhotos}
-            keyExtractor={(item) => item.id}
+            data={timelineItems}
+            keyExtractor={(item) => item.key}
             extraData={selectedIds}
-            numColumns={3}
-            renderItem={renderTile}
-            columnWrapperStyle={styles.gridRow}
+            renderItem={renderTimelineItem}
             contentContainerStyle={[
               styles.gridContent,
               { paddingBottom: insets.bottom + 116 },
@@ -1003,7 +1174,24 @@ const styles = StyleSheet.create({
     paddingTop: spacing.gutterSm,
     gap: GRID_GAP,
   },
+  timelineHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.gutterSm,
+    marginBottom: 2,
+  },
+  timelineHeaderSpacing: {
+    marginTop: spacing.gutterSm,
+  },
+  timelineDottedRule: {
+    flex: 1,
+    height: 1,
+    borderBottomWidth: 1,
+    borderStyle: 'dotted',
+    opacity: 0.45,
+  },
   gridRow: {
+    flexDirection: 'row',
     gap: GRID_GAP,
   },
   tile: {

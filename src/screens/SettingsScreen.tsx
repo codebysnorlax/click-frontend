@@ -414,6 +414,14 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
 
               {renderRow('Pairing Status', settings.isPaired ? 'Paired' : 'Not Paired')}
               {renderRow('Server ID', settings.serverId || '—', { mono: true })}
+              {renderRow(
+                'Server Version',
+                settings.serverVersion && settings.serverApiVersion
+                  ? `${settings.serverVersion} (API ${settings.serverApiVersion})`
+                  : settings.serverVersion ||
+                    (settings.serverApiVersion ? `API ${settings.serverApiVersion}` : '—'),
+                { mono: Boolean(settings.serverVersion || settings.serverApiVersion) }
+              )}
 
               <GlassButton
                 themeMode={settings.theme}

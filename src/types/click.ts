@@ -31,6 +31,8 @@ export interface AppSettings {
   theme: ThemeMode;
   serverUrl: string;
   serverId: string;
+  serverVersion: string;
+  serverApiVersion: string;
   deviceId: string;
   deviceName: string;
   isPaired: boolean;
@@ -74,6 +76,7 @@ export interface PairDeviceResponse {
   serverId: string;
   deviceToken: string;
   serverName?: string;
+  serverVersion?: string;
   apiVersion?: string;
   pairedAt?: string;
 }
@@ -84,6 +87,7 @@ export interface DeviceMeResponse {
   serverId: string;
   serverName?: string;
   registered: boolean;
+  serverVersion?: string;
   apiVersion?: string;
   serverTime?: string;
 }

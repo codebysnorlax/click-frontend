@@ -40,6 +40,8 @@ const INITIAL_SETTINGS: AppSettings = {
   theme: 'dark',
   serverUrl: '',
   serverId: '',
+  serverVersion: '',
+  serverApiVersion: '',
   deviceId: '',
   deviceName: Device.deviceName || Device.modelName || 'Android Device',
   isPaired: false,
@@ -203,6 +205,8 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         await updateSettings({
           serverUrl: trimmed,
           serverId: '',
+          serverVersion: '',
+          serverApiVersion: '',
           deviceId: '',
           isPaired: false,
           isRegistered: false,
@@ -250,6 +254,8 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const now = Date.now();
       await updateSettings({
         serverId: res.data.serverId || current.serverId,
+        serverVersion: res.data.serverVersion ?? current.serverVersion,
+        serverApiVersion: res.data.apiVersion ?? current.serverApiVersion,
         deviceId: res.data.deviceId || current.deviceId,
         deviceName: res.data.deviceName || current.deviceName,
         isPaired: true,
@@ -288,6 +294,8 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         await updateSettings({
           serverUrl: normalizedUrl,
           serverId: res.data.serverId,
+          serverVersion: res.data.serverVersion ?? '',
+          serverApiVersion: res.data.apiVersion ?? '',
           deviceId: res.data.deviceId,
           deviceName: deviceName.trim() || settings.deviceName,
           isPaired: true,

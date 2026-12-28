@@ -168,6 +168,8 @@ export async function getSettings(): Promise<AppSettings> {
     theme: parseThemeMode(map.get('theme')),
     serverUrl: map.get('server_url') ?? '',
     serverId: map.get('server_id') ?? '',
+    serverVersion: map.get('server_version') ?? '',
+    serverApiVersion: map.get('server_api_version') ?? '',
     deviceId: map.get('device_id') ?? '',
     deviceName: map.get('device_name') || getDefaultDeviceName(),
     isPaired: parseBoolean(map.get('is_paired'), false),
@@ -191,6 +193,10 @@ export async function updateSettings(partial: Partial<AppSettings>): Promise<App
   if (partial.theme !== undefined) entries.push(['theme', partial.theme]);
   if (partial.serverUrl !== undefined) entries.push(['server_url', partial.serverUrl]);
   if (partial.serverId !== undefined) entries.push(['server_id', partial.serverId]);
+  if (partial.serverVersion !== undefined) entries.push(['server_version', partial.serverVersion]);
+  if (partial.serverApiVersion !== undefined) {
+    entries.push(['server_api_version', partial.serverApiVersion]);
+  }
   if (partial.deviceId !== undefined) entries.push(['device_id', partial.deviceId]);
   if (partial.deviceName !== undefined) entries.push(['device_name', partial.deviceName]);
   if (partial.isPaired !== undefined) entries.push(['is_paired', String(partial.isPaired)]);
