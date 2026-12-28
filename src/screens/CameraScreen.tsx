@@ -11,6 +11,7 @@ import {
   View,
 } from 'react-native';
 import { CameraView, CameraType, CameraRatio, useCameraPermissions } from 'expo-camera';
+import * as Crypto from 'expo-crypto';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useIsFocused } from '@react-navigation/native';
@@ -30,7 +31,12 @@ import { StatusDot } from '../components/StatusDot';
 import { ZoomDialOverlay } from '../components/ZoomDialOverlay';
 import { useAppState } from '../context/AppStateContext';
 import { normalizeServerUrl } from '../services/apiClient';
-import { deleteTempFile, moveCaptureToTemp } from '../services/storageService';
+import {
+  deleteTempFile,
+  getTempDirectory,
+  moveCaptureToTemp,
+  type TempCaptureResult,
+} from '../services/storageService';
 import { brandColors, getTheme, radii, spacing, typography } from '../theme/tokens';
 import type {
   CameraAspectOption,
@@ -160,6 +166,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   const pinchStartDistRef = useRef<number | null>(null);
   const pinchStartZoomRef = useRef(0);
   const zoomHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingMovesRef = useRef<Map<string, Promise<TempCaptureResult>>>(new Map());
 
   const clearZoomHideTimer = useCallback(() => {
     if (zoomHideTimerRef.current) {
@@ -452,7 +459,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
         measureViewfinderRect(),
         cameraRef.current.takePictureAsync({
           quality: 1,
-          skipProcessing: false,
+          skipProcessing: facing === 'back',
           shutterSound: false,
         }),
       ]);
@@ -462,10 +469,16 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
         return;
       }
 
-      const tempFile = await moveCaptureToTemp(photo.uri);
+      const captureId = Crypto.randomUUID();
+      const movePromise = moveCaptureToTemp(photo.uri, captureId);
+      pendingMovesRef.current.set(captureId, movePromise);
 
       setPendingCapture({
-        ...tempFile,
+        id: captureId,
+        fileName: `${captureId}.jpg`,
+        localUri: photo.uri,
+        fallbackUri: `${getTempDirectory().uri.replace(/\/+$/, '')}/${captureId}.jpg`,
+        sizeBytes: 0,
         sourceRect,
         photoWidth: photo.width,
         photoHeight: photo.height,
@@ -479,6 +492,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
     }
   }, [
     cameraReady,
+    facing,
     measureViewfinderRect,
     pendingCapture,
     triggerShutterEffects,
@@ -528,9 +542,22 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   ]);
 
   const handleConfirmationCancelled = useCallback((capture: PendingCapture) => {
-    deleteTempFile(capture.localUri);
     setPendingCapture(null);
     captureLockRef.current = false;
+
+    const movePromise = pendingMovesRef.current.get(capture.id);
+    pendingMovesRef.current.delete(capture.id);
+
+    deleteTempFile(capture.localUri);
+    if (movePromise) {
+      void movePromise
+        .then((tempFile) => {
+          deleteTempFile(tempFile.localUri);
+        })
+        .catch(() => {
+          deleteTempFile(capture.localUri);
+        });
+    }
   }, []);
 
   const handleConfirmationAccepted = useCallback(
@@ -538,7 +565,20 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
       setPendingCapture(null);
       captureLockRef.current = false;
 
-      const result = await acceptCapturedPhoto(capture);
+      const movePromise = pendingMovesRef.current.get(capture.id);
+      pendingMovesRef.current.delete(capture.id);
+
+      let finalizedCapture: TempCaptureResult = capture;
+      if (movePromise) {
+        try {
+          finalizedCapture = await movePromise;
+        } catch {
+          setCaptureError("Couldn't save the captured photo. Try again.");
+          return;
+        }
+      }
+
+      const result = await acceptCapturedPhoto(finalizedCapture);
       if (result.galleryError) {
         setCaptureError(result.galleryError);
       }
@@ -773,7 +813,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
               countdownRemaining !== null ? 'Cancel timer' : 'Take photo'
             }
             capturePulse={shutterPulse}
-            onPress={handleShutterPress}
+            onPressIn={handleShutterPress}
           />
 
           <GlassButton

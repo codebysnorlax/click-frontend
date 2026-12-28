@@ -41,6 +41,7 @@ export interface PendingCapture extends AcceptedTempCapture {
   sourceRect: SourceRect;
   photoWidth?: number;
   photoHeight?: number;
+  fallbackUri?: string;
 }
 
 interface ConfirmationOverlayProps {
@@ -87,6 +88,8 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
   } | null>(null);
   const [pillWidth, setPillWidth] = useState(0);
   const [isSettling, setIsSettling] = useState(false);
+  const [previewLoadedForId, setPreviewLoadedForId] = useState<string | null>(null);
+  const [useFallbackUri, setUseFallbackUri] = useState(false);
 
   const containerWidth = containerBounds?.width ?? screenWidth;
   const containerHeight = containerBounds?.height ?? screenHeight;
@@ -324,6 +327,8 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
       liquidStartedForIdRef.current = null;
       cardOpacity.value = 0;
       setIsSettling(false);
+      setPreviewLoadedForId(null);
+      setUseFallbackUri(false);
       return;
     }
 
@@ -331,6 +336,8 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
     extractedForIdRef.current = null;
     liquidStartedForIdRef.current = null;
     setIsSettling(false);
+    setPreviewLoadedForId(null);
+    setUseFallbackUri(false);
 
     // Keep card invisible until decoded JPEG fires onLoad, pre-aligned to sourceRect
     const initial = initTransformsRef.current;
@@ -343,10 +350,6 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
     backdropOpacity.value = 0;
     pillsOpacity.value = 0;
     pillsTranslateY.value = 18;
-
-    timeoutRef.current = setTimeout(() => {
-      handleSettleRef.current('accept');
-    }, CONFIRMATION_DURATION_MS);
 
     const backSub = BackHandler.addEventListener('hardwareBackPress', () => {
       handleSettleRef.current('cancel');
@@ -371,9 +374,9 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
     pillsTranslateY,
   ]);
 
-  // Start the native-driven rounded liquid capsule slide once pillWidth is measured
+  // Start the native-driven rounded liquid capsule slide once pillWidth is measured and preview image loaded
   useEffect(() => {
-    if (!capture || pillWidth <= 0) {
+    if (!capture || pillWidth <= 0 || previewLoadedForId !== capture.id) {
       return;
     }
     if (liquidStartedForIdRef.current === capture.id) {
@@ -385,14 +388,22 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
       duration: CONFIRMATION_DURATION_MS,
       easing: Easing.linear,
     });
-  }, [capture, liquidTranslateX, pillWidth]);
+  }, [capture, liquidTranslateX, pillWidth, previewLoadedForId]);
 
-  // Trigger GPU-only spring extraction once the decoded JPEG is ready
+  // Trigger GPU-only spring extraction and 5s review window once the decoded JPEG is ready
   const handlePreviewImageLoad = useCallback(() => {
     if (!capture || extractedForIdRef.current === capture.id || settledRef.current) {
       return;
     }
     extractedForIdRef.current = capture.id;
+    setPreviewLoadedForId(capture.id);
+
+    if (timeoutRef.current) {
+      clearTimeout(timeoutRef.current);
+    }
+    timeoutRef.current = setTimeout(() => {
+      handleSettleRef.current('accept');
+    }, CONFIRMATION_DURATION_MS);
 
     const initial = initTransformsRef.current;
     cardTranslateX.value = initial.translateX;
@@ -482,6 +493,9 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
     return null;
   }
 
+  const displayUri =
+    useFallbackUri && capture.fallbackUri ? capture.fallbackUri : capture.localUri;
+
   return (
     <View
       onLayout={handleContainerLayout}
@@ -493,8 +507,10 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
         style={[StyleSheet.absoluteFill, backdropAnimatedStyle]}
       >
         <Image
-          source={{ uri: capture.localUri }}
+          source={{ uri: displayUri }}
           blurRadius={blurTokens.backdropScrimBlurRadius}
+          fadeDuration={0}
+          resizeMethod="resize"
           style={StyleSheet.absoluteFill}
           resizeMode="cover"
         />
@@ -517,9 +533,17 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
       >
         <Animated.View style={[styles.floatingCardClip, cardClipAnimatedStyle]}>
           <Image
-            source={{ uri: capture.localUri }}
+            source={{ uri: displayUri }}
+            fadeDuration={0}
+            resizeMethod="resize"
             onLoad={handlePreviewImageLoad}
-            onError={handlePreviewImageLoad}
+            onError={() => {
+              if (!useFallbackUri && capture.fallbackUri) {
+                setUseFallbackUri(true);
+              } else {
+                handlePreviewImageLoad();
+              }
+            }}
             style={styles.previewImage}
             resizeMode="cover"
           />

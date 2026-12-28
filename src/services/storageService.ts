@@ -27,9 +27,12 @@ export interface TempCaptureResult {
 /**
  * Moves a freshly captured camera image into Click's app-private `click_temp/` directory.
  */
-export async function moveCaptureToTemp(sourceUri: string): Promise<TempCaptureResult> {
+export async function moveCaptureToTemp(
+  sourceUri: string,
+  captureId?: string
+): Promise<TempCaptureResult> {
   const tempDir = ensureTempDirectory();
-  const id = Crypto.randomUUID();
+  const id = captureId || Crypto.randomUUID();
   const fileName = `${id}.jpg`;
   const sourceFile = new File(sourceUri);
   const destFile = new File(tempDir, fileName);

@@ -16,7 +16,8 @@ interface GravityShutterButtonProps {
   accessibilityLabel: string;
   /** Incremented whenever a capture fires to trigger the ring flash pulse. */
   capturePulse: number;
-  onPress: () => void;
+  onPress?: () => void;
+  onPressIn?: () => void;
 }
 
 const OUTER_SIZE = 80;
@@ -43,6 +44,7 @@ export const GravityShutterButton: React.FC<GravityShutterButtonProps> = ({
   accessibilityLabel,
   capturePulse,
   onPress,
+  onPressIn,
 }) => {
   const targetAngleDeg = useSharedValue(0);
   const rotationDeg = useSharedValue(0);
@@ -172,6 +174,7 @@ export const GravityShutterButton: React.FC<GravityShutterButtonProps> = ({
       accessibilityLabel={accessibilityLabel}
       accessibilityState={{ disabled }}
       disabled={disabled}
+      onPressIn={onPressIn}
       onPress={onPress}
       style={[styles.container, disabled && styles.disabled]}
     >
