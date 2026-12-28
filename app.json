@@ -2,7 +2,7 @@
   "expo": {
     "name": "Click",
     "slug": "click",
-    "version": "1.1.10",
+    "version": "1.1.11",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -45,7 +45,8 @@
       "expo-status-bar",
       "expo-font",
       "expo-sharing",
-      "./plugins/withAndroidRepositories"
+      "./plugins/withAndroidRepositories",
+      "./plugins/withLocalCleartextTraffic"
     ],
     "extra": {
       "eas": {

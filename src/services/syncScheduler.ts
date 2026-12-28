@@ -65,10 +65,18 @@ async function checkNetworkAllowed(
   }
 }
 
+interface UploadAttemptOutcome {
+  stopBatch: boolean;
+  networkFailed?: boolean;
+  photo?: QueuedPhotoRecord;
+}
+
 async function uploadSinglePhoto(
   photo: QueuedPhotoRecord,
-  serverUrl: string
-): Promise<{ stopBatch: boolean }> {
+  serverUrl: string,
+  uploadTimeoutMs: number,
+  deferFailureOnNetworkError: boolean
+): Promise<UploadAttemptOutcome> {
   if (!tempFileExists(photo.localUri)) {
     await updatePhotoStatus(photo.id, 'FAILED', {
       errorMessage: 'This photo is no longer in local storage.',
@@ -80,6 +88,7 @@ async function uploadSinglePhoto(
   await updatePhotoStatus(photo.id, 'UPLOADING', { errorMessage: null });
   notifyListeners();
 
+  let currentPhoto = photo;
   let uploadId = photo.serverUploadId;
 
   if (!uploadId) {
@@ -92,21 +101,26 @@ async function uploadSinglePhoto(
     });
 
     if (!initRes.ok) {
+      const isNetworkErr = initRes.code === 'NETWORK' || initRes.code === 'TIMEOUT';
+      if (isNetworkErr && deferFailureOnNetworkError) {
+        return { stopBatch: false, networkFailed: true, photo: currentPhoto };
+      }
       await updatePhotoStatus(photo.id, 'FAILED', {
         errorMessage: initRes.error,
         incrementRetry: true,
       });
-      if (initRes.code === 'NETWORK' || initRes.code === 'TIMEOUT') {
+      if (isNetworkErr) {
         await updateSettings({
           lastConnectionStatus: 'Not Connected',
           lastConnectionError: initRes.error,
         });
-        return { stopBatch: true };
+        return { stopBatch: true, networkFailed: true };
       }
       return { stopBatch: false };
     }
 
     uploadId = initRes.data.uploadId;
+    currentPhoto = { ...photo, serverUploadId: uploadId };
     await updatePhotoStatus(photo.id, 'UPLOADING', { serverUploadId: uploadId });
   }
 
@@ -115,21 +129,26 @@ async function uploadSinglePhoto(
     uploadId,
     photo.localUri,
     photo.sha256,
-    'image/jpeg'
+    'image/jpeg',
+    uploadTimeoutMs
   );
 
   if (!putRes.ok) {
+    const isNetworkErr = putRes.code === 'NETWORK' || putRes.code === 'TIMEOUT';
+    if (isNetworkErr && deferFailureOnNetworkError) {
+      return { stopBatch: false, networkFailed: true, photo: currentPhoto };
+    }
     await updatePhotoStatus(photo.id, 'FAILED', {
       serverUploadId: uploadId,
       errorMessage: putRes.error,
       incrementRetry: true,
     });
-    if (putRes.code === 'NETWORK' || putRes.code === 'TIMEOUT') {
+    if (isNetworkErr) {
       await updateSettings({
         lastConnectionStatus: 'Not Connected',
         lastConnectionError: putRes.error,
       });
-      return { stopBatch: true };
+      return { stopBatch: true, networkFailed: true };
     }
     return { stopBatch: false };
   }
@@ -148,13 +167,24 @@ async function uploadSinglePhoto(
 
       const verifyRes = await getUploadStatus(serverUrl, uploadId);
       if (!verifyRes.ok) {
+        const isNetworkErr = verifyRes.code === 'NETWORK' || verifyRes.code === 'TIMEOUT';
+        if (isNetworkErr && deferFailureOnNetworkError) {
+          return { stopBatch: false, networkFailed: true, photo: currentPhoto };
+        }
         await updatePhotoStatus(photo.id, 'FAILED', {
           serverUploadId: uploadId,
           errorMessage: verifyRes.error,
           incrementRetry: true,
         });
+        if (isNetworkErr) {
+          await updateSettings({
+            lastConnectionStatus: 'Not Connected',
+            lastConnectionError: verifyRes.error,
+          });
+        }
         return {
-          stopBatch: verifyRes.code === 'NETWORK' || verifyRes.code === 'TIMEOUT',
+          stopBatch: isNetworkErr,
+          networkFailed: isNetworkErr,
         };
       }
 
@@ -205,8 +235,8 @@ async function runSyncBatch(): Promise<void> {
 
   try {
     const settings = await getSettings();
-    const serverUrl = normalizeServerUrl(settings.serverUrl);
-    if (!settings.isPaired || !serverUrl) {
+    const primaryUrl = normalizeServerUrl(settings.serverUrl);
+    if (!settings.isPaired || !primaryUrl) {
       return;
     }
 
@@ -220,6 +250,10 @@ async function runSyncBatch(): Promise<void> {
       return;
     }
 
+    const fallbackUrl = normalizeServerUrl(settings.fallbackServerUrl);
+    let activeBaseUrl = primaryUrl;
+    let switchedToFallback = false;
+
     const pending = await getPendingUploadPhotos();
     for (const photo of pending) {
       const latestSettings = await getSettings();
@@ -228,9 +262,31 @@ async function runSyncBatch(): Promise<void> {
         break;
       }
 
-      const { stopBatch } = await uploadSinglePhoto(photo, serverUrl);
+      const uploadTimeoutMs = (latestSettings.uploadTimeoutSeconds || 60) * 1000;
+      const latestFallback = normalizeServerUrl(latestSettings.fallbackServerUrl) ?? fallbackUrl;
+      const canFallback =
+        !switchedToFallback && Boolean(latestFallback && latestFallback !== activeBaseUrl);
+
+      let outcome = await uploadSinglePhoto(
+        photo,
+        activeBaseUrl,
+        uploadTimeoutMs,
+        canFallback
+      );
+
+      if (outcome.networkFailed && canFallback && latestFallback) {
+        activeBaseUrl = latestFallback;
+        switchedToFallback = true;
+        outcome = await uploadSinglePhoto(
+          outcome.photo ?? photo,
+          activeBaseUrl,
+          uploadTimeoutMs,
+          false
+        );
+      }
+
       notifyListeners();
-      if (stopBatch) {
+      if (outcome.stopBatch) {
         break;
       }
     }

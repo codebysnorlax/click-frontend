@@ -14,10 +14,12 @@ import {
 } from '../db/database';
 import {
   clearDeviceToken,
+  getCustomHeaders,
   getDeviceMe,
   normalizeServerUrl,
   pairDevice,
   rotateDeviceToken,
+  setCustomHeaders,
 } from '../services/apiClient';
 import {
   computeSha256,
@@ -31,6 +33,7 @@ import { syncScheduler } from '../services/syncScheduler';
 import type { StatusDotState } from '../components/StatusDot';
 import type {
   AppSettings,
+  CustomHeader,
   QueuedPhotoRecord,
   StorageStats,
   SyncStats,
@@ -39,6 +42,7 @@ import type {
 const INITIAL_SETTINGS: AppSettings = {
   theme: 'dark',
   serverUrl: '',
+  fallbackServerUrl: '',
   serverId: '',
   serverVersion: '',
   serverApiVersion: '',
@@ -50,6 +54,12 @@ const INITIAL_SETTINGS: AppSettings = {
   allowMobileData: true,
   autoSync: true,
   saveToGallery: false,
+  uploadTimeoutSeconds: 60,
+  mirrorFrontCamera: true,
+  rememberCameraPrefs: true,
+  savedAspectRatio: '3:4',
+  savedGrid: 'off',
+  hapticShutter: true,
   lastSyncedAt: null,
   lastServerConnectionAt: null,
   lastConnectionStatus: 'Not Connected',
@@ -82,6 +92,7 @@ export interface AcceptedTempCapture {
 interface AppStateContextValue {
   isHydrated: boolean;
   settings: AppSettings;
+  customHeaders: CustomHeader[];
   syncStats: SyncStats;
   storageStats: StorageStats;
   cachedPhotos: QueuedPhotoRecord[];
@@ -93,6 +104,7 @@ interface AppStateContextValue {
   refreshAll: () => Promise<void>;
   toggleTheme: () => Promise<void>;
   updateAppSettings: (partial: Partial<AppSettings>) => Promise<void>;
+  saveCustomHeaders: (headers: CustomHeader[]) => Promise<CustomHeader[]>;
   saveServerUrl: (rawServerUrl: string) => Promise<void>;
   testServerConnection: () => Promise<{ ok: boolean; message: string }>;
   pairWithServer: (
@@ -114,6 +126,7 @@ const AppStateContext = createContext<AppStateContextValue | null>(null);
 export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [isHydrated, setIsHydrated] = useState(false);
   const [settings, setSettings] = useState<AppSettings>(INITIAL_SETTINGS);
+  const [customHeaders, setCustomHeadersState] = useState<CustomHeader[]>([]);
   const [syncStats, setSyncStats] = useState<SyncStats>(INITIAL_SYNC_STATS);
   const [storageStats, setStorageStats] = useState<StorageStats>(INITIAL_STORAGE_STATS);
   const [cachedPhotos, setCachedPhotos] = useState<QueuedPhotoRecord[]>([]);
@@ -122,13 +135,15 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [isRotatingToken, setIsRotatingToken] = useState(false);
 
   const refreshAll = useCallback(async () => {
-    const [nextSettings, nextSyncStats, nextCached] = await Promise.all([
+    const [nextSettings, nextCustomHeaders, nextSyncStats, nextCached] = await Promise.all([
       getSettings(),
+      getCustomHeaders(),
       getSyncStats(),
       getCachedPhotos(),
     ]);
     const nextStorage = getStorageStats();
     setSettings(nextSettings);
+    setCustomHeadersState(nextCustomHeaders);
     setSyncStats(nextSyncStats);
     setStorageStats(nextStorage);
     setCachedPhotos(nextCached);
@@ -192,6 +207,15 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     []
   );
 
+  const saveCustomHeaders = useCallback(
+    async (headers: CustomHeader[]): Promise<CustomHeader[]> => {
+      const saved = await setCustomHeaders(headers);
+      setCustomHeadersState(saved);
+      return saved;
+    },
+    []
+  );
+
   const saveServerUrl = useCallback(
     async (rawServerUrl: string) => {
       const trimmed = rawServerUrl.trim().replace(/\/+$/, '');
@@ -241,7 +265,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         return { ok: false, message };
       }
 
-      const res = await getDeviceMe(normalized);
+      const res = await getDeviceMe(normalized, current.fallbackServerUrl);
       if (!res.ok) {
         await updateSettings({
           lastConnectionStatus: 'Not Connected',
@@ -564,6 +588,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     () => ({
       isHydrated,
       settings,
+      customHeaders,
       syncStats,
       storageStats,
       cachedPhotos,
@@ -575,6 +600,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       refreshAll,
       toggleTheme,
       updateAppSettings,
+      saveCustomHeaders,
       saveServerUrl,
       testServerConnection,
       pairWithServer,
@@ -587,6 +613,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     [
       isHydrated,
       settings,
+      customHeaders,
       syncStats,
       storageStats,
       cachedPhotos,
@@ -598,6 +625,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       refreshAll,
       toggleTheme,
       updateAppSettings,
+      saveCustomHeaders,
       saveServerUrl,
       testServerConnection,
       pairWithServer,

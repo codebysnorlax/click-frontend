@@ -2,6 +2,7 @@ import { File } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
 import type {
   ApiResult,
+  CustomHeader,
   DeviceMeResponse,
   PairDeviceRequest,
   PairDeviceResponse,
@@ -12,8 +13,95 @@ import type {
 } from '../types/click';
 
 const DEVICE_TOKEN_KEY = 'click_device_token';
+const CUSTOM_HEADERS_KEY = 'click_custom_headers';
+const MAX_CUSTOM_HEADERS = 3;
 const METADATA_TIMEOUT_MS = 10_000;
 const CONTENT_UPLOAD_TIMEOUT_MS = 60_000;
+
+const RESERVED_HEADER_NAMES = new Set([
+  'authorization',
+  'content-type',
+  'x-content-sha256',
+  'accept',
+  'host',
+  'content-length',
+]);
+
+export function isReservedHeaderName(name: string): boolean {
+  return RESERVED_HEADER_NAMES.has(name.trim().toLowerCase());
+}
+
+function sanitizeCustomHeaders(raw: unknown): CustomHeader[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+
+  const deduped = new Map<string, CustomHeader>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const candidate = item as { name?: unknown; value?: unknown };
+    if (typeof candidate.name !== 'string' || typeof candidate.value !== 'string') {
+      continue;
+    }
+
+    const name = candidate.name.trim();
+    const value = candidate.value.trim();
+    if (!name || !value) continue;
+    if (/[\r\n\0]/.test(name) || /[\r\n\0]/.test(value)) continue;
+    if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(name)) continue;
+    if (isReservedHeaderName(name)) continue;
+
+    const key = name.toLowerCase();
+    if (deduped.size >= MAX_CUSTOM_HEADERS && !deduped.has(key)) {
+      continue;
+    }
+    deduped.set(key, { name, value });
+  }
+
+  return Array.from(deduped.values()).slice(0, MAX_CUSTOM_HEADERS);
+}
+
+export async function getCustomHeaders(): Promise<CustomHeader[]> {
+  try {
+    const raw = await SecureStore.getItemAsync(CUSTOM_HEADERS_KEY);
+    if (!raw) return [];
+    return sanitizeCustomHeaders(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
+
+export async function setCustomHeaders(
+  headers: CustomHeader[]
+): Promise<CustomHeader[]> {
+  const sanitized = sanitizeCustomHeaders(headers);
+  if (sanitized.length === 0) {
+    try {
+      await SecureStore.deleteItemAsync(CUSTOM_HEADERS_KEY);
+    } catch {
+      // Ignore if absent
+    }
+    return [];
+  }
+  await SecureStore.setItemAsync(CUSTOM_HEADERS_KEY, JSON.stringify(sanitized));
+  return sanitized;
+}
+
+async function buildRequestHeaders(
+  baseHeaders: Record<string, string>
+): Promise<Record<string, string>> {
+  const customHeaders = await getCustomHeaders();
+  const merged: Record<string, string> = {};
+  for (const header of customHeaders) {
+    if (!isReservedHeaderName(header.name)) {
+      merged[header.name] = header.value;
+    }
+  }
+  return {
+    ...merged,
+    ...baseHeaders,
+  };
+}
 
 export async function getDeviceToken(): Promise<string | null> {
   try {
@@ -174,14 +262,16 @@ export async function pairDevice(
     };
   }
 
+  const headers = await buildRequestHeaders({
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+  });
+
   const result = await executeJsonRequest<PairDeviceResponse>(
     `${baseUrl}/api/v1/devices/pair`,
     {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
+      headers,
       body: JSON.stringify({
         pairingCode: req.pairingCode.trim(),
         deviceName: req.deviceName.trim() || 'Android Device',
@@ -206,7 +296,8 @@ export async function pairDevice(
 }
 
 export async function getDeviceMe(
-  serverUrl: string
+  serverUrl: string,
+  fallbackServerUrl?: string
 ): Promise<ApiResult<DeviceMeResponse>> {
   const baseUrl = normalizeServerUrl(serverUrl);
   if (!baseUrl) {
@@ -226,17 +317,35 @@ export async function getDeviceMe(
     };
   }
 
-  return executeJsonRequest<DeviceMeResponse>(
+  const headers = await buildRequestHeaders({
+    Accept: 'application/json',
+    Authorization: `Bearer ${token}`,
+  });
+
+  const primaryRes = await executeJsonRequest<DeviceMeResponse>(
     `${baseUrl}/api/v1/devices/me`,
     {
       method: 'GET',
-      headers: {
-        Accept: 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
+      headers,
     },
     METADATA_TIMEOUT_MS
   );
+
+  if (!primaryRes.ok && (primaryRes.code === 'NETWORK' || primaryRes.code === 'TIMEOUT')) {
+    const fallbackBase = fallbackServerUrl ? normalizeServerUrl(fallbackServerUrl) : null;
+    if (fallbackBase && fallbackBase !== baseUrl) {
+      return executeJsonRequest<DeviceMeResponse>(
+        `${fallbackBase}/api/v1/devices/me`,
+        {
+          method: 'GET',
+          headers,
+        },
+        METADATA_TIMEOUT_MS
+      );
+    }
+  }
+
+  return primaryRes;
 }
 
 export async function rotateDeviceToken(
@@ -260,14 +369,16 @@ export async function rotateDeviceToken(
     };
   }
 
+  const headers = await buildRequestHeaders({
+    Accept: 'application/json',
+    Authorization: `Bearer ${token}`,
+  });
+
   const result = await executeJsonRequest<RotateTokenResponse>(
     `${baseUrl}/api/v1/devices/rotate-token`,
     {
       method: 'POST',
-      headers: {
-        Accept: 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
+      headers,
     },
     METADATA_TIMEOUT_MS
   );
@@ -325,15 +436,17 @@ export async function initiateUpload(
     return auth;
   }
 
+  const headers = await buildRequestHeaders({
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+    Authorization: `Bearer ${auth.token}`,
+  });
+
   return executeJsonRequest<UploadInitiateResponse>(
     `${auth.baseUrl}/api/v1/uploads/initiate`,
     {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        Authorization: `Bearer ${auth.token}`,
-      },
+      headers,
       body: JSON.stringify(payload),
     },
     METADATA_TIMEOUT_MS
@@ -345,15 +458,25 @@ export async function uploadContent(
   uploadId: string,
   localUri: string,
   sha256: string,
-  contentType = 'image/jpeg'
+  contentType = 'image/jpeg',
+  timeoutMs = CONTENT_UPLOAD_TIMEOUT_MS
 ): Promise<ApiResult<UploadStatusResponse>> {
   const auth = await resolveUploadAuth(serverUrl);
   if (!auth.ok) {
     return auth;
   }
 
+  const headers = await buildRequestHeaders({
+    'Content-Type': contentType,
+    'X-Content-SHA256': sha256,
+    Accept: 'application/json',
+    Authorization: `Bearer ${auth.token}`,
+  });
+
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), CONTENT_UPLOAD_TIMEOUT_MS);
+  const effectiveTimeoutMs =
+    Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : CONTENT_UPLOAD_TIMEOUT_MS;
+  const timeoutId = setTimeout(() => controller.abort(), effectiveTimeoutMs);
 
   try {
     const file = new File(localUri);
@@ -370,12 +493,7 @@ export async function uploadContent(
       `${auth.baseUrl}/api/v1/uploads/${encodeURIComponent(uploadId)}/content`,
       {
         method: 'PUT',
-        headers: {
-          'Content-Type': contentType,
-          'X-Content-SHA256': sha256,
-          Accept: 'application/json',
-          Authorization: `Bearer ${auth.token}`,
-        },
+        headers,
         body: bodyBuffer,
         signal: controller.signal,
       }
@@ -448,14 +566,16 @@ export async function getUploadStatus(
     return auth;
   }
 
+  const headers = await buildRequestHeaders({
+    Accept: 'application/json',
+    Authorization: `Bearer ${auth.token}`,
+  });
+
   return executeJsonRequest<UploadStatusResponse>(
     `${auth.baseUrl}/api/v1/uploads/${encodeURIComponent(uploadId)}`,
     {
       method: 'GET',
-      headers: {
-        Accept: 'application/json',
-        Authorization: `Bearer ${auth.token}`,
-      },
+      headers,
     },
     METADATA_TIMEOUT_MS
   );

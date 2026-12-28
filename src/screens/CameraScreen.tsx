@@ -6,9 +6,11 @@ import {
   findNodeHandle,
   LayoutChangeEvent,
   PanResponder,
+  Platform,
   StyleSheet,
   Text,
   useWindowDimensions,
+  Vibration,
   View,
 } from 'react-native';
 import { CameraView, CameraType, CameraRatio, useCameraPermissions } from 'expo-camera';
@@ -127,9 +129,11 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   const isFocused = useIsFocused();
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const {
+    isHydrated,
     settings,
     statusDotState,
     statusSummaryText,
+    updateAppSettings,
     acceptCapturedPhoto,
   } = useAppState();
   const isServerConnected =
@@ -149,10 +153,14 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   const darkTheme = getTheme('dark');
 
   const [facing, setFacing] = useState<CameraType>('back');
-  const [aspectRatio, setAspectRatio] = useState<CameraAspectOption>('3:4');
+  const [aspectRatio, setAspectRatio] = useState<CameraAspectOption>(
+    settings.rememberCameraPrefs ? settings.savedAspectRatio : '3:4'
+  );
   const [timerSeconds, setTimerSeconds] = useState<CameraTimerOption>(0);
   const [flashMode, setFlashMode] = useState<CameraFlashOption>('off');
-  const [gridMode, setGridMode] = useState<CameraGridOption>('off');
+  const [gridMode, setGridMode] = useState<CameraGridOption>(
+    settings.rememberCameraPrefs ? settings.savedGrid : 'off'
+  );
   const [isAppActive, setIsAppActive] = useState(AppState.currentState === 'active');
   const [rootSize, setRootSize] = useState<{ width: number; height: number } | null>(null);
   const [mountedCameraKey, setMountedCameraKey] = useState<string | null>(null);
@@ -166,6 +174,23 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   const [showZoomDial, setShowZoomDial] = useState(false);
   const [shutterPulse, setShutterPulse] = useState(0);
   const [cameraRecoveryNonce, setCameraRecoveryNonce] = useState(0);
+
+  const hydratedCameraPrefsRef = useRef(false);
+  useEffect(() => {
+    if (!isHydrated || hydratedCameraPrefsRef.current) {
+      return;
+    }
+    hydratedCameraPrefsRef.current = true;
+    if (settings.rememberCameraPrefs) {
+      setAspectRatio(settings.savedAspectRatio);
+      setGridMode(settings.savedGrid);
+    }
+  }, [
+    isHydrated,
+    settings.rememberCameraPrefs,
+    settings.savedAspectRatio,
+    settings.savedGrid,
+  ]);
 
   const zoomRef = useRef(0);
   zoomRef.current = zoom;
@@ -331,8 +356,27 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
       resetZoom();
       setCameraReady(false);
       setAspectRatio(nextRatio);
+      if (settings.rememberCameraPrefs) {
+        void updateAppSettings({ savedAspectRatio: nextRatio });
+      }
     },
-    [aspectRatio, cancelActiveCountdown, resetZoom]
+    [
+      aspectRatio,
+      cancelActiveCountdown,
+      resetZoom,
+      settings.rememberCameraPrefs,
+      updateAppSettings,
+    ]
+  );
+
+  const handleChangeGridMode = useCallback(
+    (nextGrid: CameraGridOption) => {
+      setGridMode(nextGrid);
+      if (settings.rememberCameraPrefs) {
+        void updateAppSettings({ savedGrid: nextGrid });
+      }
+    },
+    [settings.rememberCameraPrefs, updateAppSettings]
   );
 
   const triggerShutterEffects = useCallback(() => {
@@ -458,6 +502,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
     const captureId = Crypto.randomUUID();
     const captureRotationDeg = deviceOrientationRef.current;
     const currentFacing = facing;
+    const shouldMirrorFront = settings.mirrorFrontCamera;
     const useInstantPreview = isInstantPreviewAvailable();
     const viewTag = findNodeHandle(viewfinderRef.current) ?? undefined;
 
@@ -482,7 +527,8 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
         try {
           const capturePromise = cameraRef.current.takePictureAsync({
             quality: 1,
-            skipProcessing: currentFacing === 'back' || useInstantPreview,
+            skipProcessing:
+              currentFacing === 'back' || useInstantPreview || !shouldMirrorFront,
             shutterSound: false,
           });
           const timeoutPromise = new Promise<never>((_, reject) => {
@@ -524,7 +570,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
         }
 
         let sourceForTemp = photo.uri;
-        if (useInstantPreview && currentFacing === 'front') {
+        if (useInstantPreview && currentFacing === 'front' && shouldMirrorFront) {
           const flippedDestUri = `${Paths.cache.uri.replace(
             /\/+$/,
             ''
@@ -635,6 +681,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
     facing,
     getViewfinderRectSync,
     pendingCapture,
+    settings.mirrorFrontCamera,
     triggerShutterEffects,
   ]);
 
@@ -649,6 +696,9 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
     }
 
     captureLockRef.current = true;
+    if (settings.hapticShutter && Platform.OS === 'android') {
+      Vibration.vibrate(12);
+    }
     setShowStatusTooltip(false);
     setCaptureError(null);
     setIsCapturing(true);
@@ -678,6 +728,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
     executeShutterCapture,
     isCapturing,
     pendingCapture,
+    settings.hapticShutter,
     timerSeconds,
   ]);
 
@@ -895,7 +946,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
           onChangeAspectRatio={handleChangeAspectRatio}
           onChangeTimerSeconds={setTimerSeconds}
           onChangeFlashMode={setFlashMode}
-          onChangeGridMode={setGridMode}
+          onChangeGridMode={handleChangeGridMode}
           onInteract={() => setShowStatusTooltip(false)}
           onOpenSettings={() => {
             setShowStatusTooltip(false);
@@ -1028,7 +1079,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
         onDragEnd={scheduleZoomDialHide}
       />
 
-      {/* Single continuous physical photo extraction & 5s confirmation layer */}
+      {/* Single continuous physical photo extraction & 3s confirmation layer */}
       <ConfirmationOverlay
         capture={pendingCapture}
         onCancelled={handleConfirmationCancelled}

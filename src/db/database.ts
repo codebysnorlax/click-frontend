@@ -3,10 +3,13 @@ import * as SQLite from 'expo-sqlite';
 import type { ThemeMode } from '../theme/tokens';
 import type {
   AppSettings,
+  CameraAspectOption,
+  CameraGridOption,
   ConnectionStatus,
   PhotoLifecycleState,
   QueuedPhotoRecord,
   SyncStats,
+  UploadTimeoutSeconds,
 } from '../types/click';
 
 const DB_NAME = 'click.db';
@@ -54,6 +57,23 @@ function parseThemeMode(value: string | undefined): ThemeMode {
 
 function parseConnectionStatus(value: string | undefined): ConnectionStatus {
   return value === 'Connected' ? 'Connected' : 'Not Connected';
+}
+
+function parseUploadTimeoutSeconds(value: string | undefined): UploadTimeoutSeconds {
+  const num = Number(value);
+  if (num === 30 || num === 60 || num === 120) return num;
+  return 60;
+}
+
+function parseAspectOption(value: string | undefined): CameraAspectOption {
+  if (value === 'Full' || value === '9:16' || value === '3:4' || value === '1:1') {
+    return value;
+  }
+  return '3:4';
+}
+
+function parseGridOption(value: string | undefined): CameraGridOption {
+  return value === '3x3' ? '3x3' : 'off';
 }
 
 function mapPhotoRow(row: PhotoQueueRow): QueuedPhotoRecord {
@@ -107,6 +127,7 @@ async function ensureDatabase(): Promise<SQLite.SQLiteDatabase> {
       const defaultEntries: [string, string][] = [
         ['theme', 'dark'],
         ['server_url', ''],
+        ['fallback_server_url', ''],
         ['server_id', ''],
         ['device_id', ''],
         ['device_name', getDefaultDeviceName()],
@@ -116,6 +137,12 @@ async function ensureDatabase(): Promise<SQLite.SQLiteDatabase> {
         ['allow_mobile_data', 'true'],
         ['auto_sync', 'true'],
         ['save_to_gallery', 'false'],
+        ['upload_timeout_seconds', '60'],
+        ['mirror_front_camera', 'true'],
+        ['remember_camera_prefs', 'true'],
+        ['saved_aspect_ratio', '3:4'],
+        ['saved_grid', 'off'],
+        ['haptic_shutter', 'true'],
         ['last_synced_at', ''],
         ['last_server_connection_at', ''],
         ['last_connection_status', 'Not Connected'],
@@ -167,6 +194,7 @@ export async function getSettings(): Promise<AppSettings> {
   return {
     theme: parseThemeMode(map.get('theme')),
     serverUrl: map.get('server_url') ?? '',
+    fallbackServerUrl: map.get('fallback_server_url') ?? '',
     serverId: map.get('server_id') ?? '',
     serverVersion: map.get('server_version') ?? '',
     serverApiVersion: map.get('server_api_version') ?? '',
@@ -178,6 +206,12 @@ export async function getSettings(): Promise<AppSettings> {
     allowMobileData: parseBoolean(map.get('allow_mobile_data'), true),
     autoSync: parseBoolean(map.get('auto_sync'), true),
     saveToGallery: parseBoolean(map.get('save_to_gallery'), false),
+    uploadTimeoutSeconds: parseUploadTimeoutSeconds(map.get('upload_timeout_seconds')),
+    mirrorFrontCamera: parseBoolean(map.get('mirror_front_camera'), true),
+    rememberCameraPrefs: parseBoolean(map.get('remember_camera_prefs'), true),
+    savedAspectRatio: parseAspectOption(map.get('saved_aspect_ratio')),
+    savedGrid: parseGridOption(map.get('saved_grid')),
+    hapticShutter: parseBoolean(map.get('haptic_shutter'), true),
     lastSyncedAt: parseNullableNumber(map.get('last_synced_at')),
     lastServerConnectionAt: parseNullableNumber(map.get('last_server_connection_at')),
     lastConnectionStatus: parseConnectionStatus(map.get('last_connection_status')),
@@ -192,6 +226,9 @@ export async function updateSettings(partial: Partial<AppSettings>): Promise<App
 
   if (partial.theme !== undefined) entries.push(['theme', partial.theme]);
   if (partial.serverUrl !== undefined) entries.push(['server_url', partial.serverUrl]);
+  if (partial.fallbackServerUrl !== undefined) {
+    entries.push(['fallback_server_url', partial.fallbackServerUrl]);
+  }
   if (partial.serverId !== undefined) entries.push(['server_id', partial.serverId]);
   if (partial.serverVersion !== undefined) entries.push(['server_version', partial.serverVersion]);
   if (partial.serverApiVersion !== undefined) {
@@ -210,6 +247,24 @@ export async function updateSettings(partial: Partial<AppSettings>): Promise<App
   if (partial.autoSync !== undefined) entries.push(['auto_sync', String(partial.autoSync)]);
   if (partial.saveToGallery !== undefined) {
     entries.push(['save_to_gallery', String(partial.saveToGallery)]);
+  }
+  if (partial.uploadTimeoutSeconds !== undefined) {
+    entries.push(['upload_timeout_seconds', String(partial.uploadTimeoutSeconds)]);
+  }
+  if (partial.mirrorFrontCamera !== undefined) {
+    entries.push(['mirror_front_camera', String(partial.mirrorFrontCamera)]);
+  }
+  if (partial.rememberCameraPrefs !== undefined) {
+    entries.push(['remember_camera_prefs', String(partial.rememberCameraPrefs)]);
+  }
+  if (partial.savedAspectRatio !== undefined) {
+    entries.push(['saved_aspect_ratio', partial.savedAspectRatio]);
+  }
+  if (partial.savedGrid !== undefined) {
+    entries.push(['saved_grid', partial.savedGrid]);
+  }
+  if (partial.hapticShutter !== undefined) {
+    entries.push(['haptic_shutter', String(partial.hapticShutter)]);
   }
   if (partial.lastSyncedAt !== undefined) {
     entries.push(['last_synced_at', partial.lastSyncedAt ? String(partial.lastSyncedAt) : '']);

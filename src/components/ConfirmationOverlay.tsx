@@ -47,12 +47,13 @@ export interface PendingCapture extends AcceptedTempCapture {
 
 interface ConfirmationOverlayProps {
   capture: PendingCapture | null;
+  durationMs?: number;
   onCancelled: (capture: PendingCapture) => void;
   onAccepted: (capture: PendingCapture) => Promise<void>;
   onFlyToCloudLanding?: () => void;
 }
 
-const CONFIRMATION_DURATION_MS = 5000;
+const CONFIRMATION_DURATION_MS = 3000;
 const CANCEL_ROSE = '#E5A1A1';
 const BUTTON_GAP = 24;
 const BUTTON_HEIGHT = 50;
@@ -70,10 +71,13 @@ const EXTRACTION_SPRING = {
  */
 export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
   capture,
+  durationMs = CONFIRMATION_DURATION_MS,
   onCancelled,
   onAccepted,
   onFlyToCloudLanding,
 }) => {
+  const effectiveDurationMs =
+    Number.isFinite(durationMs) && durationMs > 0 ? durationMs : CONFIRMATION_DURATION_MS;
   const insets = useSafeAreaInsets();
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
 
@@ -538,11 +542,11 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
       liquidStartedForIdRef.current = captureId;
       liquidTranslateX.value = -width;
       liquidTranslateX.value = withTiming(0, {
-        duration: CONFIRMATION_DURATION_MS,
+        duration: effectiveDurationMs,
         easing: Easing.linear,
       });
     },
-    [liquidTranslateX]
+    [effectiveDurationMs, liquidTranslateX]
   );
 
   // Start liquid capsule once pillWidth is measured if preview image already loaded
@@ -553,7 +557,7 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
     startLiquidAnimation(capture.id, pillWidth);
   }, [capture, pillWidth, startLiquidAnimation]);
 
-  // Trigger GPU-only spring extraction and 5s review window once the decoded JPEG is ready
+  // Trigger GPU-only spring extraction and review window once the decoded JPEG is ready
   const handlePreviewImageLoad = useCallback(() => {
     if (loadWatchdogTimerRef.current) {
       clearTimeout(loadWatchdogTimerRef.current);
@@ -570,7 +574,7 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
     }
     timeoutRef.current = setTimeout(() => {
       handleSettleRef.current('accept');
-    }, CONFIRMATION_DURATION_MS);
+    }, effectiveDurationMs);
 
     const initial = initTransformsRef.current;
     cardTranslateX.value = initial.translateX;
@@ -606,6 +610,7 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
     cardScaleY,
     cardTranslateX,
     cardTranslateY,
+    effectiveDurationMs,
     pillsOpacity,
     pillsTranslateY,
     startLiquidAnimation,

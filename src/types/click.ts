@@ -26,10 +26,17 @@ export interface QueuedPhotoRecord {
 }
 
 export type ConnectionStatus = 'Not Connected' | 'Connected';
+export type UploadTimeoutSeconds = 30 | 60 | 120;
+
+export interface CustomHeader {
+  name: string;
+  value: string;
+}
 
 export interface AppSettings {
   theme: ThemeMode;
   serverUrl: string;
+  fallbackServerUrl: string;
   serverId: string;
   serverVersion: string;
   serverApiVersion: string;
@@ -41,6 +48,12 @@ export interface AppSettings {
   allowMobileData: boolean;
   autoSync: boolean;
   saveToGallery: boolean;
+  uploadTimeoutSeconds: UploadTimeoutSeconds;
+  mirrorFrontCamera: boolean;
+  rememberCameraPrefs: boolean;
+  savedAspectRatio: CameraAspectOption;
+  savedGrid: CameraGridOption;
+  hapticShutter: boolean;
   lastSyncedAt: number | null;
   lastServerConnectionAt: number | null;
   lastConnectionStatus: ConnectionStatus;
