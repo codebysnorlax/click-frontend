@@ -1,6 +1,7 @@
 import * as Network from 'expo-network';
 import {
   deletePhotoRecord,
+  getCachedPhotos,
   getClearablePhotos,
   getExpiredVerifiedPhotos,
   getPendingUploadPhotos,
@@ -23,6 +24,7 @@ export interface SyncScheduler {
   enqueueSync: () => Promise<void>;
   processPendingOnce: () => Promise<void>;
   getIsSyncing: () => boolean;
+  getUploadSuccessSeq: () => number;
   subscribe: (listener: () => void) => () => void;
 }
 
@@ -30,6 +32,7 @@ const listeners = new Set<() => void>();
 let activeRun: Promise<void> | null = null;
 let pruneRun: Promise<number> | null = null;
 let isSyncing = false;
+let uploadSuccessSeq = 0;
 
 function notifyListeners(): void {
   for (const listener of listeners) {
@@ -105,8 +108,13 @@ export async function clearSyncedTempPhotos(): Promise<{
     clearedCount += 1;
   }
 
-  const remainingPending = await getPendingUploadPhotos();
-  const protectedCount = remainingPending.length;
+  const remaining = await getCachedPhotos();
+  const protectedCount = remaining.filter(
+    (item) =>
+      item.status === 'QUEUED' ||
+      item.status === 'UPLOADING' ||
+      item.status === 'FAILED'
+  ).length;
   notifyListeners();
   return { clearedCount, protectedCount };
 }
@@ -280,6 +288,7 @@ async function uploadSinglePhoto(
       verifiedAt,
     });
     await incrementUploadedCount(1);
+    uploadSuccessSeq += 1;
     await updateSettings({
       lastConnectionStatus: 'Connected',
       lastConnectionError: null,
@@ -394,6 +403,10 @@ export const syncScheduler: SyncScheduler = {
 
   getIsSyncing(): boolean {
     return isSyncing;
+  },
+
+  getUploadSuccessSeq(): number {
+    return uploadSuccessSeq;
   },
 
   subscribe(listener: () => void): () => void {

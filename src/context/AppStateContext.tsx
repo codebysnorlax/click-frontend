@@ -114,6 +114,7 @@ interface AppStateContextValue {
   statusSummaryText: string;
   serverPingMs: number | null;
   isServerLive: boolean | null;
+  uploadSuccessSeq: number;
   isTestingConnection: boolean;
   isPairing: boolean;
   isRotatingToken: boolean;
@@ -152,11 +153,15 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [cachedPhotos, setCachedPhotos] = useState<QueuedPhotoRecord[]>([]);
   const [serverPingMs, setServerPingMs] = useState<number | null>(null);
   const [isServerLive, setIsServerLive] = useState<boolean | null>(null);
+  const [uploadSuccessSeq, setUploadSuccessSeq] = useState(() =>
+    syncScheduler.getUploadSuccessSeq()
+  );
   const [healthObserverCounts, setHealthObserverCounts] = useState({ camera: 0, settings: 0 });
   const [isTestingConnection, setIsTestingConnection] = useState(false);
   const [isPairing, setIsPairing] = useState(false);
   const [isRotatingToken, setIsRotatingToken] = useState(false);
   const isMountedRef = useRef(true);
+  const uploadSuccessSeqRef = useRef(uploadSuccessSeq);
 
   const registerHealthMonitor = useCallback((source: 'camera' | 'settings') => {
     setHealthObserverCounts((prev) => ({
@@ -179,12 +184,24 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       getCachedPhotos(),
     ]);
     const nextStorage = getStorageStats();
+    const nextUploadSeq = syncScheduler.getUploadSuccessSeq();
     if (!isMountedRef.current) return;
+    const hadNewSessionUpload = nextUploadSeq > uploadSuccessSeqRef.current;
+    uploadSuccessSeqRef.current = nextUploadSeq;
     setSettings(nextSettings);
     setCustomHeadersState(nextCustomHeaders);
     setSyncStats(nextSyncStats);
     setStorageStats(nextStorage);
     setCachedPhotos(nextCached);
+    setUploadSuccessSeq(nextUploadSeq);
+    if (
+      hadNewSessionUpload &&
+      nextSettings.isPaired &&
+      Boolean(normalizeServerUrl(nextSettings.serverUrl)) &&
+      nextSettings.lastConnectionStatus === 'Connected'
+    ) {
+      setIsServerLive((prev) => (prev === false ? true : prev));
+    }
   }, []);
 
   useEffect(() => {
@@ -784,6 +801,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       statusSummaryText,
       serverPingMs,
       isServerLive,
+      uploadSuccessSeq,
       isTestingConnection,
       isPairing,
       isRotatingToken,
@@ -813,6 +831,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       statusSummaryText,
       serverPingMs,
       isServerLive,
+      uploadSuccessSeq,
       isTestingConnection,
       isPairing,
       isRotatingToken,

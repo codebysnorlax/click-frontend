@@ -133,7 +133,9 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
     settings,
     statusDotState,
     statusSummaryText,
+    serverPingMs,
     isServerLive,
+    uploadSuccessSeq,
     registerHealthMonitor,
     updateAppSettings,
     acceptCapturedPhoto,
@@ -972,6 +974,8 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
         <View style={styles.topRightGroup}>
           <StatusDot
             state={statusDotState}
+            pingMs={serverPingMs}
+            uploadSuccessSeq={uploadSuccessSeq}
             onPress={() => setShowStatusTooltip((prev) => !prev)}
           />
         </View>
