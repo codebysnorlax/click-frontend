@@ -342,7 +342,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setIsRotatingToken(true);
     try {
       const current = await getSettings();
-      const res = await rotateDeviceToken(current.serverUrl);
+      const res = await rotateDeviceToken(current.serverUrl, current.fallbackServerUrl);
       if (!res.ok) {
         await updateSettings({
           lastConnectionStatus: 'Not Connected',

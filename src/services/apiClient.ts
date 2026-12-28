@@ -295,10 +295,13 @@ export async function pairDevice(
   return result;
 }
 
-export async function getDeviceMe(
+async function executeDeviceAuthRequest<T>(
+  path: string,
+  method: 'GET' | 'POST',
   serverUrl: string,
-  fallbackServerUrl?: string
-): Promise<ApiResult<DeviceMeResponse>> {
+  fallbackServerUrl: string | undefined,
+  missingTokenError: string
+): Promise<ApiResult<T>> {
   const baseUrl = normalizeServerUrl(serverUrl);
   if (!baseUrl) {
     return {
@@ -313,7 +316,7 @@ export async function getDeviceMe(
     return {
       ok: false,
       code: 'NO_TOKEN',
-      error: "This device isn't paired yet. Pair it in Security settings.",
+      error: missingTokenError,
     };
   }
 
@@ -322,10 +325,10 @@ export async function getDeviceMe(
     Authorization: `Bearer ${token}`,
   });
 
-  const primaryRes = await executeJsonRequest<DeviceMeResponse>(
-    `${baseUrl}/api/v1/devices/me`,
+  const primaryRes = await executeJsonRequest<T>(
+    `${baseUrl}${path}`,
     {
-      method: 'GET',
+      method,
       headers,
     },
     METADATA_TIMEOUT_MS
@@ -334,10 +337,10 @@ export async function getDeviceMe(
   if (!primaryRes.ok && (primaryRes.code === 'NETWORK' || primaryRes.code === 'TIMEOUT')) {
     const fallbackBase = fallbackServerUrl ? normalizeServerUrl(fallbackServerUrl) : null;
     if (fallbackBase && fallbackBase !== baseUrl) {
-      return executeJsonRequest<DeviceMeResponse>(
-        `${fallbackBase}/api/v1/devices/me`,
+      return executeJsonRequest<T>(
+        `${fallbackBase}${path}`,
         {
-          method: 'GET',
+          method,
           headers,
         },
         METADATA_TIMEOUT_MS
@@ -348,39 +351,29 @@ export async function getDeviceMe(
   return primaryRes;
 }
 
+export async function getDeviceMe(
+  serverUrl: string,
+  fallbackServerUrl?: string
+): Promise<ApiResult<DeviceMeResponse>> {
+  return executeDeviceAuthRequest<DeviceMeResponse>(
+    '/api/v1/devices/me',
+    'GET',
+    serverUrl,
+    fallbackServerUrl,
+    "This device isn't paired yet. Pair it in Security settings."
+  );
+}
+
 export async function rotateDeviceToken(
-  serverUrl: string
+  serverUrl: string,
+  fallbackServerUrl?: string
 ): Promise<ApiResult<RotateTokenResponse>> {
-  const baseUrl = normalizeServerUrl(serverUrl);
-  if (!baseUrl) {
-    return {
-      ok: false,
-      code: 'UNCONFIGURED',
-      error: UNCONFIGURED_URL_ERROR,
-    };
-  }
-
-  const token = await getDeviceToken();
-  if (!token) {
-    return {
-      ok: false,
-      code: 'NO_TOKEN',
-      error: 'No active device token found. Pair this device again.',
-    };
-  }
-
-  const headers = await buildRequestHeaders({
-    Accept: 'application/json',
-    Authorization: `Bearer ${token}`,
-  });
-
-  const result = await executeJsonRequest<RotateTokenResponse>(
-    `${baseUrl}/api/v1/devices/rotate-token`,
-    {
-      method: 'POST',
-      headers,
-    },
-    METADATA_TIMEOUT_MS
+  const result = await executeDeviceAuthRequest<RotateTokenResponse>(
+    '/api/v1/devices/rotate-token',
+    'POST',
+    serverUrl,
+    fallbackServerUrl,
+    'No active device token found. Pair this device again.'
   );
 
   if (result.ok) {

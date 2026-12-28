@@ -697,7 +697,11 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
 
     captureLockRef.current = true;
     if (settings.hapticShutter && Platform.OS === 'android') {
-      Vibration.vibrate(12);
+      try {
+        Vibration.vibrate(12);
+      } catch {
+        // Ignore haptic permission/hardware errors so capture stays responsive.
+      }
     }
     setShowStatusTooltip(false);
     setCaptureError(null);

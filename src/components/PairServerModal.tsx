@@ -33,6 +33,20 @@ interface PairServerModalProps {
   ) => Promise<{ ok: boolean; error?: string }>;
 }
 
+function formatPairingCode(nextText: string, prevText: string): string {
+  const cleaned = nextText
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 8);
+  if (cleaned.length > 4) {
+    return `${cleaned.slice(0, 4)}-${cleaned.slice(4)}`;
+  }
+  if (cleaned.length === 4 && nextText.length > prevText.length) {
+    return `${cleaned}-`;
+  }
+  return cleaned;
+}
+
 /**
  * Non-Modal absolute-positioned pairing overlay so Android `BlurTargetView` blur
  * sampling works seamlessly behind the sheet, with `BackHandler` dismissal support.
@@ -76,6 +90,10 @@ export const PairServerModal: React.FC<PairServerModalProps> = ({
     return null;
   }
 
+  const handlePairingCodeChange = (nextText: string) => {
+    setPairingCode((prev) => formatPairingCode(nextText, prev));
+  };
+
   const handleConnect = async () => {
     setErrorMessage(null);
     const result = await onSubmit(serverUrl, pairingCode, deviceName);
@@ -94,7 +112,8 @@ export const PairServerModal: React.FC<PairServerModalProps> = ({
         blurTarget={blurTarget}
         blurMethod="dimezisBlurView"
         tint={theme.glassTint}
-        intensity={22}
+        intensity={68}
+        blurReductionFactor={3}
         style={StyleSheet.absoluteFill}
       />
       <Pressable
@@ -103,7 +122,15 @@ export const PairServerModal: React.FC<PairServerModalProps> = ({
         onPress={() => {
           if (!isSubmitting) onClose();
         }}
-        style={[StyleSheet.absoluteFill, { backgroundColor: theme.glassBackdropScrim }]}
+        style={[
+          StyleSheet.absoluteFill,
+          {
+            backgroundColor:
+              themeMode === 'dark'
+                ? 'rgba(6, 9, 13, 0.72)'
+                : 'rgba(20, 24, 28, 0.42)',
+          },
+        ]}
       />
 
       <KeyboardAvoidingView
@@ -121,8 +148,17 @@ export const PairServerModal: React.FC<PairServerModalProps> = ({
             themeMode={themeMode}
             blurTarget={blurTarget}
             variant="modal"
+            intensity={64}
             borderRadius={radii.md}
-            style={styles.modalCard}
+            style={[
+              styles.modalCard,
+              {
+                backgroundColor:
+                  themeMode === 'dark'
+                    ? 'rgba(14, 19, 28, 0.88)'
+                    : 'rgba(245, 247, 246, 0.93)',
+              },
+            ]}
             contentStyle={styles.modalContent}
           >
           {/* Header */}
@@ -183,8 +219,8 @@ export const PairServerModal: React.FC<PairServerModalProps> = ({
               </Text>
               <TextInput
                 value={pairingCode}
-                onChangeText={setPairingCode}
-                placeholder="CLK-0000-0000"
+                onChangeText={handlePairingCodeChange}
+                placeholder="XXXX-XXXX"
                 placeholderTextColor={theme.outline}
                 autoCapitalize="characters"
                 autoCorrect={false}
