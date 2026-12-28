@@ -186,6 +186,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   const mountRetryUsedRef = useRef(false);
   const mountRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const deviceOrientationRef = useRef<0 | 90 | -90>(0);
+  const inFlightNativeCaptureRef = useRef<Promise<void>>(Promise.resolve());
 
   const clearZoomHideTimer = useCallback(() => {
     if (zoomHideTimerRef.current) {
@@ -463,29 +464,50 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
     setCaptureError(null);
     triggerShutterEffects();
 
-    const captureFullResWithTimeout = async () => {
-      let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
-      try {
-        const capturePromise = cameraRef.current!.takePictureAsync({
-          quality: 1,
-          skipProcessing: currentFacing === 'back' || useInstantPreview,
-          shutterSound: false,
-        });
-        const timeoutPromise = new Promise<never>((_, reject) => {
-          timeoutHandle = setTimeout(() => {
-            reject(new Error('CAPTURE_TIMEOUT'));
-          }, 6000);
-        });
-        const photo = await Promise.race([capturePromise, timeoutPromise]);
-        if (!photo?.uri) {
-          throw new Error('CAPTURE_FAILED');
+    const captureFullResWithTimeout = () => {
+      const prevCapture = inFlightNativeCaptureRef.current;
+
+      const runCapture = async (): Promise<{
+        uri: string;
+        width?: number;
+        height?: number;
+      }> => {
+        await prevCapture.catch(() => {});
+
+        if (sessionId !== cameraSessionIdRef.current || !cameraRef.current) {
+          throw new Error('STALE_SESSION');
         }
-        return photo;
-      } finally {
-        if (timeoutHandle) {
-          clearTimeout(timeoutHandle);
+
+        let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+        try {
+          const capturePromise = cameraRef.current.takePictureAsync({
+            quality: 1,
+            skipProcessing: currentFacing === 'back' || useInstantPreview,
+            shutterSound: false,
+          });
+          const timeoutPromise = new Promise<never>((_, reject) => {
+            timeoutHandle = setTimeout(() => {
+              reject(new Error('CAPTURE_TIMEOUT'));
+            }, 6000);
+          });
+          const photo = await Promise.race([capturePromise, timeoutPromise]);
+          if (!photo?.uri) {
+            throw new Error('CAPTURE_FAILED');
+          }
+          return photo;
+        } finally {
+          if (timeoutHandle) {
+            clearTimeout(timeoutHandle);
+          }
         }
-      }
+      };
+
+      const taskPromise = runCapture();
+      inFlightNativeCaptureRef.current = taskPromise.then(
+        () => {},
+        () => {}
+      );
+      return taskPromise;
     };
 
     const finalizeFullRes = async (
@@ -522,6 +544,9 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
           height: photo.height,
         };
       } catch (err) {
+        if (err instanceof Error && err.message === 'STALE_SESSION') {
+          return { ok: false, reason: 'STALE_SESSION' };
+        }
         if (err instanceof Error && err.message === 'CAPTURE_TIMEOUT') {
           return { ok: false, reason: 'CAPTURE_TIMEOUT' };
         }
@@ -529,11 +554,25 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
       }
     };
 
+    const capturePreviewWithTimeout = async () => {
+      let previewTimeoutHandle: ReturnType<typeof setTimeout> | null = null;
+      try {
+        const timeoutPromise = new Promise<null>((resolve) => {
+          previewTimeoutHandle = setTimeout(() => resolve(null), 400);
+        });
+        return await Promise.race([capturePreviewAsync(viewTag), timeoutPromise]);
+      } finally {
+        if (previewTimeoutHandle) {
+          clearTimeout(previewTimeoutHandle);
+        }
+      }
+    };
+
     try {
       const sourceRect = getViewfinderRectSync();
 
       if (useInstantPreview) {
-        const preview = await capturePreviewAsync(viewTag);
+        const preview = await capturePreviewWithTimeout();
 
         if (sessionId !== cameraSessionIdRef.current) {
           if (preview?.uri) {

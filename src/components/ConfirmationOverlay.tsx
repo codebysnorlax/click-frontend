@@ -23,7 +23,6 @@ import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { AcceptedTempCapture } from '../context/AppStateContext';
 import {
-  blurTokens,
   brandColors,
   radii,
   spacing,
@@ -685,21 +684,11 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
               : undefined,
         }}
       >
-        {/* Blurred captured photo backdrop + obsidian scrim */}
+        {/* Translucent dark scrim keeping live CameraView visible behind the card */}
         <Animated.View
           pointerEvents="none"
-          style={[StyleSheet.absoluteFill, backdropAnimatedStyle]}
-        >
-          <Image
-            source={{ uri: displayUri }}
-            blurRadius={blurTokens.backdropScrimBlurRadius}
-            fadeDuration={0}
-            resizeMethod="resize"
-            style={StyleSheet.absoluteFill}
-            resizeMode="cover"
-          />
-          <View style={[StyleSheet.absoluteFill, styles.scrim]} />
-        </Animated.View>
+          style={[StyleSheet.absoluteFill, styles.scrim, backdropAnimatedStyle]}
+        />
 
         {/* Single continuous floating photo layer laid out once at destRect */}
         <Animated.View
@@ -846,7 +835,7 @@ const styles = StyleSheet.create({
     zIndex: 30,
   },
   scrim: {
-    backgroundColor: 'rgba(10, 13, 18, 0.65)',
+    backgroundColor: 'rgba(7, 10, 14, 0.54)',
   },
   floatingCard: {
     position: 'absolute',

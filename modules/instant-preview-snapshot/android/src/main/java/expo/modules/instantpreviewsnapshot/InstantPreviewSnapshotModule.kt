@@ -33,7 +33,7 @@ class InstantPreviewSnapshotModule : Module() {
 
     AsyncFunction("capturePreviewAsync") { viewTag: Int?, promise: Promise ->
       val activity = appContext.currentActivity
-      if (activity == null) {
+      if (activity == null || activity.isFinishing || activity.isDestroyed) {
         promise.resolve(null)
         return@AsyncFunction
       }
@@ -41,6 +41,11 @@ class InstantPreviewSnapshotModule : Module() {
 
       activity.runOnUiThread {
         try {
+          if (activity.isFinishing || activity.isDestroyed) {
+            promise.resolve(null)
+            return@runOnUiThread
+          }
+
           val taggedView = viewTag?.let { tag ->
             runCatching { appContext.findView<View>(tag) }.getOrNull()
           }
