@@ -148,12 +148,20 @@ function formatHttpStatusError(status: number): string {
 }
 
 function formatNetworkError(err: unknown, fallback: string): string {
-  if (err instanceof Error) {
-    const message = err.message.trim();
-    if (!message || /^network request failed$/i.test(message)) {
-      return fallback;
+  const rawMessage =
+    err instanceof Error
+      ? err.message
+      : typeof err === 'string'
+        ? err
+        : '';
+  const message = rawMessage.trim();
+  if (message) {
+    if (/SSLException|Unable to parse TLS packet header/i.test(message)) {
+      return 'TLS error: this server appears to use HTTP, not HTTPS. Try http:// instead of https://.';
     }
-    return /[.!?]$/.test(message) ? message : `${message}.`;
+    if (!/^network request failed$/i.test(message)) {
+      return /[.!?]$/.test(message) ? message : `${message}.`;
+    }
   }
   return fallback;
 }
@@ -572,4 +580,114 @@ export async function getUploadStatus(
     },
     METADATA_TIMEOUT_MS
   );
+}
+
+/**
+ * Probes `/health` across candidate server URLs in parallel and returns the
+ * highest-priority URL that responds with HTTP 200, falling back to `candidates[0]`.
+ */
+export async function probeReachableServerUrl(
+  candidateUrls: string[],
+  timeoutMs = 2500
+): Promise<string> {
+  const candidates: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of candidateUrls) {
+    const normalized = normalizeServerUrl(raw);
+    if (normalized && !seen.has(normalized)) {
+      seen.add(normalized);
+      candidates.push(normalized);
+    }
+  }
+  if (candidates.length === 0) {
+    return '';
+  }
+
+  const headers = await buildRequestHeaders({ Accept: 'application/json' });
+
+  return new Promise<string>((resolve) => {
+    let finished = false;
+    let bestSuccessIdx = -1;
+    let graceTimer: ReturnType<typeof setTimeout> | null = null;
+    const states: Array<'pending' | 'ok' | 'fail'> = candidates.map(() => 'pending');
+    const controllers: AbortController[] = [];
+    const reqTimers: Array<ReturnType<typeof setTimeout>> = [];
+
+    const finish = (selectedUrl: string) => {
+      if (finished) return;
+      finished = true;
+      if (graceTimer) {
+        clearTimeout(graceTimer);
+        graceTimer = null;
+      }
+      for (const timer of reqTimers) {
+        clearTimeout(timer);
+      }
+      for (const ctrl of controllers) {
+        try {
+          ctrl.abort();
+        } catch {
+          // Ignore abort cleanup errors
+        }
+      }
+      resolve(selectedUrl);
+    };
+
+    const tryCompleteFromState = () => {
+      if (finished) return;
+      if (bestSuccessIdx !== -1) {
+        const higherPriorityPending = states
+          .slice(0, bestSuccessIdx)
+          .some((state) => state === 'pending');
+        if (!higherPriorityPending) {
+          finish(candidates[bestSuccessIdx]);
+          return;
+        }
+        if (!graceTimer) {
+          graceTimer = setTimeout(() => {
+            if (bestSuccessIdx !== -1) {
+              finish(candidates[bestSuccessIdx]);
+            }
+          }, 120);
+        }
+        return;
+      }
+
+      if (states.every((state) => state === 'fail')) {
+        finish(candidates[0]);
+      }
+    };
+
+    candidates.forEach((baseUrl, index) => {
+      const controller = new AbortController();
+      controllers.push(controller);
+      const timer = setTimeout(() => {
+        controller.abort();
+      }, timeoutMs);
+      reqTimers.push(timer);
+
+      fetch(`${baseUrl}/health`, {
+        method: 'GET',
+        headers,
+        signal: controller.signal,
+      })
+        .then((res) => {
+          if (res.status === 200) {
+            states[index] = 'ok';
+            if (bestSuccessIdx === -1 || index < bestSuccessIdx) {
+              bestSuccessIdx = index;
+            }
+          } else {
+            states[index] = 'fail';
+          }
+        })
+        .catch(() => {
+          states[index] = 'fail';
+        })
+        .finally(() => {
+          clearTimeout(timer);
+          tryCompleteFromState();
+        });
+    });
+  });
 }

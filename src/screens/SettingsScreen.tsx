@@ -556,6 +556,11 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
   const connectionColor =
     settings.lastConnectionStatus === 'Connected' ? brandColors.syncSage : theme.error;
   const registrationColor = settings.isRegistered ? brandColors.syncSage : theme.error;
+  const serverVersionLabel =
+    settings.serverVersion && settings.serverApiVersion
+      ? `${settings.serverVersion} (API ${settings.serverApiVersion})`
+      : settings.serverVersion ||
+        (settings.serverApiVersion ? `API ${settings.serverApiVersion}` : '—');
 
   return (
     <View style={styles.root}>
@@ -706,7 +711,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
                   <TextInput
                     value={draftServerUrl}
                     onChangeText={setDraftServerUrl}
-                    placeholder="https://photos.local"
+                    placeholder="http://192.168.1.10:8080"
                     placeholderTextColor={theme.outline}
                     autoCapitalize="none"
                     autoCorrect={false}
@@ -772,14 +777,9 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
 
               {renderRow('Pairing Status', settings.isPaired ? 'Paired' : 'Not Paired')}
               {renderRow('Server ID', settings.serverId || '—', { mono: true })}
-              {renderRow(
-                'Server Version',
-                settings.serverVersion && settings.serverApiVersion
-                  ? `${settings.serverVersion} (API ${settings.serverApiVersion})`
-                  : settings.serverVersion ||
-                    (settings.serverApiVersion ? `API ${settings.serverApiVersion}` : '—'),
-                { mono: Boolean(settings.serverVersion || settings.serverApiVersion) }
-              )}
+              {renderRow('Server Version', serverVersionLabel, {
+                mono: Boolean(settings.serverVersion || settings.serverApiVersion),
+              })}
 
               <GlassButton
                 themeMode={settings.theme}
@@ -1514,11 +1514,9 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
             <>
               {renderRow('Application', appConfig.expo.name || 'Click')}
               {renderRow('App Version', `v${appConfig.expo.version}`, { mono: true })}
-              {renderRow(
-                'Server API Version',
-                settings.serverApiVersion || '—',
-                { mono: true }
-              )}
+              {renderRow('Server Version', serverVersionLabel, {
+                mono: Boolean(settings.serverVersion || settings.serverApiVersion),
+              })}
               <View style={styles.row}>
                 <Text style={[typography.bodyMd, { color: theme.onSurfaceVariant }]}>
                   Developer

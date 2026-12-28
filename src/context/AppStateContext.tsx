@@ -110,7 +110,8 @@ interface AppStateContextValue {
   pairWithServer: (
     serverUrl: string,
     pairingCode: string,
-    deviceName: string
+    deviceName: string,
+    qrFallbackUrl?: string
   ) => Promise<{ ok: boolean; error?: string }>;
   rotateToken: () => Promise<{ ok: boolean; message: string }>;
   acceptCapturedPhoto: (capture: AcceptedTempCapture) => Promise<{ galleryError?: string }>;
@@ -299,7 +300,8 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     async (
       serverUrl: string,
       pairingCode: string,
-      deviceName: string
+      deviceName: string,
+      qrFallbackUrl?: string
     ): Promise<{ ok: boolean; error?: string }> => {
       setIsPairing(true);
       try {
@@ -313,15 +315,27 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           return { ok: false, error: res.error };
         }
 
+        const current = await getSettings();
         const normalizedUrl = normalizeServerUrl(serverUrl) ?? serverUrl.trim();
+        const normalizedFallback = qrFallbackUrl
+          ? normalizeServerUrl(qrFallbackUrl)
+          : null;
+        const shouldSaveFallback =
+          !current.fallbackServerUrl &&
+          Boolean(normalizedFallback) &&
+          normalizedFallback !== normalizedUrl;
+
         const now = Date.now();
         await updateSettings({
           serverUrl: normalizedUrl,
+          ...(shouldSaveFallback && normalizedFallback
+            ? { fallbackServerUrl: normalizedFallback }
+            : {}),
           serverId: res.data.serverId,
           serverVersion: res.data.serverVersion ?? '',
           serverApiVersion: res.data.apiVersion ?? '',
           deviceId: res.data.deviceId,
-          deviceName: deviceName.trim() || settings.deviceName,
+          deviceName: deviceName.trim() || current.deviceName || settings.deviceName,
           isPaired: true,
           isRegistered: true,
           lastConnectionStatus: 'Connected',
