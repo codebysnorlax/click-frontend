@@ -23,9 +23,11 @@ import {
   clearDeviceToken,
   getCustomHeaders,
   getDeviceMe,
+  isAuthRevokedStatus,
   normalizeServerUrl,
   pairDevice,
   pingServerHealth,
+  REVOKED_DEVICE_ERROR,
   rotateDeviceToken,
   setCustomHeaders,
   unpairDevice,
@@ -115,6 +117,7 @@ interface AppStateContextValue {
   serverPingMs: number | null;
   isServerLive: boolean | null;
   uploadSuccessSeq: number;
+  uploadFailureSeq: number;
   isTestingConnection: boolean;
   isPairing: boolean;
   isRotatingToken: boolean;
@@ -156,6 +159,9 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [uploadSuccessSeq, setUploadSuccessSeq] = useState(() =>
     syncScheduler.getUploadSuccessSeq()
   );
+  const [uploadFailureSeq, setUploadFailureSeq] = useState(() =>
+    syncScheduler.getUploadFailureSeq()
+  );
   const [healthObserverCounts, setHealthObserverCounts] = useState({ camera: 0, settings: 0 });
   const [isTestingConnection, setIsTestingConnection] = useState(false);
   const [isPairing, setIsPairing] = useState(false);
@@ -185,6 +191,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     ]);
     const nextStorage = getStorageStats();
     const nextUploadSeq = syncScheduler.getUploadSuccessSeq();
+    const nextFailureSeq = syncScheduler.getUploadFailureSeq();
     if (!isMountedRef.current) return;
     const hadNewSessionUpload = nextUploadSeq > uploadSuccessSeqRef.current;
     uploadSuccessSeqRef.current = nextUploadSeq;
@@ -194,9 +201,12 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setStorageStats(nextStorage);
     setCachedPhotos(nextCached);
     setUploadSuccessSeq(nextUploadSeq);
-    if (
+    setUploadFailureSeq(nextFailureSeq);
+    if (!nextSettings.isPaired) {
+      setServerPingMs(null);
+      setIsServerLive(null);
+    } else if (
       hadNewSessionUpload &&
-      nextSettings.isPaired &&
       Boolean(normalizeServerUrl(nextSettings.serverUrl)) &&
       nextSettings.lastConnectionStatus === 'Connected'
     ) {
@@ -204,8 +214,29 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   }, []);
 
+  const applyRevokedState = useCallback(
+    async (errorMessage?: string): Promise<void> => {
+      const message = errorMessage || REVOKED_DEVICE_ERROR;
+      syncScheduler.cancelRetries();
+      await clearDeviceToken();
+      await updateSettings({
+        isPaired: false,
+        isRegistered: false,
+        lastConnectionStatus: 'Not Connected',
+        lastConnectionError: message,
+      });
+      if (isMountedRef.current) {
+        setServerPingMs(null);
+        setIsServerLive(null);
+      }
+      await refreshAll();
+    },
+    [refreshAll]
+  );
+
   useEffect(() => {
     isMountedRef.current = true;
+    syncScheduler.setAppForeground(AppState.currentState === 'active');
     let active = true;
 
     (async () => {
@@ -231,6 +262,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
     const appStateSub = AppState.addEventListener('change', (nextState) => {
       const nowActive = nextState === 'active';
+      syncScheduler.setAppForeground(nowActive);
       setIsAppActive(nowActive);
       if (nowActive) {
         void pruneExpiredVerifiedPhotos()
@@ -248,6 +280,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return () => {
       active = false;
       isMountedRef.current = false;
+      syncScheduler.setAppForeground(false);
       unsubscribeSync();
       appStateSub.remove();
       networkSub.remove();
@@ -335,6 +368,15 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
       const res = await getDeviceMe(normalized, current.fallbackServerUrl);
       if (!res.ok) {
+        if (isAuthRevokedStatus(res.status, res.code)) {
+          const message = res.error || REVOKED_DEVICE_ERROR;
+          await applyRevokedState(message);
+          return { ok: false, message };
+        }
+        if (isMountedRef.current) {
+          setIsServerLive(false);
+          setServerPingMs(null);
+        }
         await updateSettings({
           lastConnectionStatus: 'Not Connected',
           lastConnectionError: res.error,
@@ -343,7 +385,15 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         return { ok: false, message: res.error };
       }
 
+      if (res.data.registered === false) {
+        await applyRevokedState(REVOKED_DEVICE_ERROR);
+        return { ok: false, message: REVOKED_DEVICE_ERROR };
+      }
+
       const now = Date.now();
+      if (isMountedRef.current) {
+        setIsServerLive(true);
+      }
       await updateSettings({
         serverId: res.data.serverId || current.serverId,
         serverVersion: res.data.serverVersion ?? current.serverVersion,
@@ -357,11 +407,12 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         lastServerConnectionAt: now,
       });
       await refreshAll();
+      void syncScheduler.enqueueSync();
       return { ok: true, message: 'Connected to server.' };
     } finally {
       setIsTestingConnection(false);
     }
-  }, [refreshAll]);
+  }, [applyRevokedState, refreshAll]);
 
   const pairWithServer = useCallback(
     async (
@@ -425,6 +476,11 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const current = await getSettings();
       const res = await rotateDeviceToken(current.serverUrl, current.fallbackServerUrl);
       if (!res.ok) {
+        if (isAuthRevokedStatus(res.status, res.code)) {
+          const message = res.error || REVOKED_DEVICE_ERROR;
+          await applyRevokedState(message);
+          return { ok: false, message };
+        }
         await updateSettings({
           lastConnectionStatus: 'Not Connected',
           lastConnectionError: res.error,
@@ -444,9 +500,10 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     } finally {
       setIsRotatingToken(false);
     }
-  }, [refreshAll]);
+  }, [applyRevokedState, refreshAll]);
 
   const disconnectServer = useCallback(async (): Promise<void> => {
+    syncScheduler.cancelRetries();
     const current = await getSettings();
     if (current.isPaired && normalizeServerUrl(current.serverUrl)) {
       try {
@@ -613,6 +670,9 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           connectionErrorRef.current = null;
           const now = Date.now();
           await updateSettings({
+            isRegistered: true,
+            ...(result.serverVersion ? { serverVersion: result.serverVersion } : {}),
+            ...(result.apiVersion ? { serverApiVersion: result.apiVersion } : {}),
             lastConnectionStatus: 'Connected',
             lastConnectionError: null,
             lastServerConnectionAt: now,
@@ -620,6 +680,9 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           if (!cancelled && isMountedRef.current) {
             setSettings((prev) => ({
               ...prev,
+              isRegistered: true,
+              ...(result.serverVersion ? { serverVersion: result.serverVersion } : {}),
+              ...(result.apiVersion ? { serverApiVersion: result.apiVersion } : {}),
               lastConnectionStatus: 'Connected',
               lastConnectionError: null,
               lastServerConnectionAt: now,
@@ -627,6 +690,9 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             void syncScheduler.enqueueSync();
           }
         }
+      } else if (result.revoked) {
+        await applyRevokedState(result.error);
+        return;
       } else {
         setIsServerLive(false);
         setServerPingMs(null);
@@ -668,6 +734,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     };
   }, [
     activeHealthObserverCount,
+    applyRevokedState,
     healthPollIntervalMs,
     isAppActive,
     isHydrated,
@@ -690,33 +757,58 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       isServerLive !== false;
     const photoLabel = (count: number) => `${count} ${count === 1 ? 'photo' : 'photos'}`;
 
-    if (pendingTotal > 0) {
-      if (!hasServerUrl) {
+    if (!hasServerUrl) {
+      return {
+        statusDotState: 'red',
+        statusSummaryText:
+          pendingTotal > 0
+            ? `No server set. ${photoLabel(pendingTotal)} waiting to upload.`
+            : 'Not connected. Add a server in Settings.',
+      };
+    }
+
+    if (!settings.isPaired) {
+      if (settings.lastConnectionError) {
         return {
-          statusDotState: 'blue',
-          statusSummaryText: `No server set. ${photoLabel(pendingTotal)} waiting to upload.`,
+          statusDotState: 'red',
+          statusSummaryText:
+            pendingTotal > 0
+              ? `${settings.lastConnectionError} ${photoLabel(pendingTotal)} waiting.`
+              : settings.lastConnectionError,
         };
       }
-      if (!settings.isPaired) {
-        return {
-          statusDotState: 'blue',
-          statusSummaryText: `Device not paired. ${photoLabel(pendingTotal)} waiting to upload.`,
-        };
-      }
-      if (!isConnected) {
+      return {
+        statusDotState: 'red',
+        statusSummaryText:
+          pendingTotal > 0
+            ? `Device not paired. ${photoLabel(pendingTotal)} waiting to upload.`
+            : 'Not connected. Pair this device in Settings.',
+      };
+    }
+
+    if (!isConnected) {
+      if (pendingTotal > 0) {
         if (syncStats.failedCount > 0) {
           const waitingPart =
             syncStats.waitingCount > 0 ? `, ${syncStats.waitingCount} waiting` : '';
           return {
-            statusDotState: 'blue',
+            statusDotState: 'red',
             statusSummaryText: `Server unreachable. ${syncStats.failedCount} failed${waitingPart}.`,
           };
         }
         return {
-          statusDotState: 'blue',
+          statusDotState: 'red',
           statusSummaryText: `Server unreachable. ${photoLabel(pendingTotal)} waiting to upload.`,
         };
       }
+      return {
+        statusDotState: 'red',
+        statusSummaryText:
+          settings.lastConnectionError || "Can't reach the server. Check your connection.",
+      };
+    }
+
+    if (pendingTotal > 0) {
       if (syncStats.uploadingCount > 0) {
         const extras: string[] = [];
         if (syncStats.waitingCount > 0) {
@@ -731,6 +823,8 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           statusSummaryText: `Uploading ${photoLabel(syncStats.uploadingCount)}${suffix}.`,
         };
       }
+
+      const nextDotState: StatusDotState = settings.autoSync ? 'blue' : 'green';
       if (syncStats.failedCount > 0) {
         const uploadWord = syncStats.failedCount === 1 ? 'upload' : 'uploads';
         const waitingPart =
@@ -739,37 +833,15 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           ? 'Will retry automatically.'
           : 'Auto-sync is off.';
         return {
-          statusDotState: 'blue',
+          statusDotState: nextDotState,
           statusSummaryText: `${syncStats.failedCount} ${uploadWord} failed${waitingPart}. ${retryNote}`,
         };
       }
       return {
-        statusDotState: 'blue',
+        statusDotState: nextDotState,
         statusSummaryText: settings.autoSync
           ? `${photoLabel(pendingTotal)} waiting to upload.`
           : `${photoLabel(pendingTotal)} waiting. Auto-sync is off.`,
-      };
-    }
-
-    if (!hasServerUrl) {
-      return {
-        statusDotState: 'red',
-        statusSummaryText: 'Not connected. Add a server in Settings.',
-      };
-    }
-
-    if (!settings.isPaired) {
-      return {
-        statusDotState: 'red',
-        statusSummaryText: 'Not connected. Pair this device in Settings.',
-      };
-    }
-
-    if (!isConnected) {
-      return {
-        statusDotState: 'red',
-        statusSummaryText:
-          settings.lastConnectionError || "Can't reach the server. Check your connection.",
       };
     }
 
@@ -802,6 +874,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       serverPingMs,
       isServerLive,
       uploadSuccessSeq,
+      uploadFailureSeq,
       isTestingConnection,
       isPairing,
       isRotatingToken,
@@ -832,6 +905,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       serverPingMs,
       isServerLive,
       uploadSuccessSeq,
+      uploadFailureSeq,
       isTestingConnection,
       isPairing,
       isRotatingToken,

@@ -10,12 +10,15 @@ import {
   updatePhotoStatus,
   updateSettings,
 } from '../db/database';
-import type { AppSettings, QueuedPhotoRecord } from '../types/click';
+import type { ApiErrorCode, AppSettings, QueuedPhotoRecord } from '../types/click';
 import {
+  clearDeviceToken,
   getDeviceToken,
   getUploadStatus,
   initiateUpload,
+  isAuthRevokedStatus,
   normalizeServerUrl,
+  REVOKED_DEVICE_ERROR,
   uploadContent,
 } from './apiClient';
 import { deleteTempFile, tempFileExists } from './storageService';
@@ -25,14 +28,27 @@ export interface SyncScheduler {
   processPendingOnce: () => Promise<void>;
   getIsSyncing: () => boolean;
   getUploadSuccessSeq: () => number;
+  getUploadFailureSeq: () => number;
+  setAppForeground: (active: boolean) => void;
+  cancelRetries: () => void;
   subscribe: (listener: () => void) => () => void;
 }
 
 const listeners = new Set<() => void>();
 let activeRun: Promise<void> | null = null;
 let pruneRun: Promise<number> | null = null;
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let isSyncing = false;
+let isForegroundActive = true;
 let uploadSuccessSeq = 0;
+let uploadFailureSeq = 0;
+
+function clearScheduledRetry(): void {
+  if (retryTimer) {
+    clearTimeout(retryTimer);
+    retryTimer = null;
+  }
+}
 
 function notifyListeners(): void {
   for (const listener of listeners) {
@@ -150,7 +166,78 @@ async function checkNetworkAllowed(
 interface UploadAttemptOutcome {
   stopBatch: boolean;
   networkFailed?: boolean;
+  failed?: boolean;
+  revoked?: boolean;
   photo?: QueuedPhotoRecord;
+}
+
+function isDurablyStoredOnServer(
+  status: string | undefined,
+  durable: boolean | undefined,
+  verifiedSha256: string | undefined,
+  expectedSha256: string
+): boolean {
+  if (status !== 'SERVER_VERIFIED' || durable !== true) {
+    return false;
+  }
+  if (
+    verifiedSha256 &&
+    verifiedSha256.toLowerCase() !== expectedSha256.toLowerCase()
+  ) {
+    return false;
+  }
+  return true;
+}
+
+async function markPhotoUploadFailed(
+  photoId: string,
+  errorMessage: string,
+  serverUploadId?: string | null
+): Promise<void> {
+  await updatePhotoStatus(photoId, 'FAILED', {
+    serverUploadId,
+    errorMessage,
+    incrementRetry: true,
+  });
+  uploadFailureSeq += 1;
+}
+
+async function handleUploadStepFailure(
+  photoId: string,
+  res: { status?: number; code: ApiErrorCode; error: string },
+  currentPhoto: QueuedPhotoRecord,
+  deferFailureOnNetworkError: boolean,
+  serverUploadId?: string | null
+): Promise<UploadAttemptOutcome> {
+  if (isAuthRevokedStatus(res.status, res.code)) {
+    const msg = res.error || REVOKED_DEVICE_ERROR;
+    await markPhotoUploadFailed(photoId, msg, serverUploadId);
+    await clearDeviceToken();
+    await updateSettings({
+      isPaired: false,
+      isRegistered: false,
+      lastConnectionStatus: 'Not Connected',
+      lastConnectionError: msg,
+    });
+    clearScheduledRetry();
+    return { stopBatch: true, failed: true, revoked: true };
+  }
+
+  const isNetworkErr = res.code === 'NETWORK' || res.code === 'TIMEOUT';
+  if (isNetworkErr && deferFailureOnNetworkError) {
+    return { stopBatch: false, networkFailed: true, photo: currentPhoto };
+  }
+
+  await markPhotoUploadFailed(photoId, res.error, serverUploadId);
+  if (isNetworkErr) {
+    await updateSettings({
+      lastConnectionStatus: 'Not Connected',
+      lastConnectionError: res.error,
+    });
+    return { stopBatch: true, networkFailed: true, failed: true };
+  }
+
+  return { stopBatch: false, failed: true };
 }
 
 async function uploadSinglePhoto(
@@ -160,11 +247,11 @@ async function uploadSinglePhoto(
   deferFailureOnNetworkError: boolean
 ): Promise<UploadAttemptOutcome> {
   if (!tempFileExists(photo.localUri)) {
-    await updatePhotoStatus(photo.id, 'FAILED', {
-      errorMessage: 'This photo is no longer in local storage.',
-      incrementRetry: true,
-    });
-    return { stopBatch: false };
+    await markPhotoUploadFailed(
+      photo.id,
+      'This photo is no longer in local storage.'
+    );
+    return { stopBatch: false, failed: true };
   }
 
   await updatePhotoStatus(photo.id, 'UPLOADING', { errorMessage: null });
@@ -183,22 +270,12 @@ async function uploadSinglePhoto(
     });
 
     if (!initRes.ok) {
-      const isNetworkErr = initRes.code === 'NETWORK' || initRes.code === 'TIMEOUT';
-      if (isNetworkErr && deferFailureOnNetworkError) {
-        return { stopBatch: false, networkFailed: true, photo: currentPhoto };
-      }
-      await updatePhotoStatus(photo.id, 'FAILED', {
-        errorMessage: initRes.error,
-        incrementRetry: true,
-      });
-      if (isNetworkErr) {
-        await updateSettings({
-          lastConnectionStatus: 'Not Connected',
-          lastConnectionError: initRes.error,
-        });
-        return { stopBatch: true, networkFailed: true };
-      }
-      return { stopBatch: false };
+      return handleUploadStepFailure(
+        photo.id,
+        initRes,
+        currentPhoto,
+        deferFailureOnNetworkError
+      );
     }
 
     uploadId = initRes.data.uploadId;
@@ -216,29 +293,21 @@ async function uploadSinglePhoto(
   );
 
   if (!putRes.ok) {
-    const isNetworkErr = putRes.code === 'NETWORK' || putRes.code === 'TIMEOUT';
-    if (isNetworkErr && deferFailureOnNetworkError) {
-      return { stopBatch: false, networkFailed: true, photo: currentPhoto };
-    }
-    await updatePhotoStatus(photo.id, 'FAILED', {
-      serverUploadId: uploadId,
-      errorMessage: putRes.error,
-      incrementRetry: true,
-    });
-    if (isNetworkErr) {
-      await updateSettings({
-        lastConnectionStatus: 'Not Connected',
-        lastConnectionError: putRes.error,
-      });
-      return { stopBatch: true, networkFailed: true };
-    }
-    return { stopBatch: false };
+    return handleUploadStepFailure(
+      photo.id,
+      putRes,
+      currentPhoto,
+      deferFailureOnNetworkError,
+      uploadId
+    );
   }
 
   let finalStatus = putRes.data.status;
+  let finalDurable = putRes.data.durable;
+  let finalSha256 = putRes.data.verifiedSha256;
   let statusError = putRes.data.error;
 
-  if (finalStatus !== 'SERVER_VERIFIED') {
+  if (!isDurablyStoredOnServer(finalStatus, finalDurable, finalSha256, photo.sha256)) {
     const MAX_VERIFY_POLLS = 3;
     const VERIFY_POLL_DELAY_MS = 1000;
 
@@ -249,38 +318,32 @@ async function uploadSinglePhoto(
 
       const verifyRes = await getUploadStatus(serverUrl, uploadId);
       if (!verifyRes.ok) {
-        const isNetworkErr = verifyRes.code === 'NETWORK' || verifyRes.code === 'TIMEOUT';
-        if (isNetworkErr && deferFailureOnNetworkError) {
-          return { stopBatch: false, networkFailed: true, photo: currentPhoto };
-        }
-        await updatePhotoStatus(photo.id, 'FAILED', {
-          serverUploadId: uploadId,
-          errorMessage: verifyRes.error,
-          incrementRetry: true,
-        });
-        if (isNetworkErr) {
-          await updateSettings({
-            lastConnectionStatus: 'Not Connected',
-            lastConnectionError: verifyRes.error,
-          });
-        }
-        return {
-          stopBatch: isNetworkErr,
-          networkFailed: isNetworkErr,
-        };
+        return handleUploadStepFailure(
+          photo.id,
+          verifyRes,
+          currentPhoto,
+          deferFailureOnNetworkError,
+          uploadId
+        );
       }
 
       finalStatus = verifyRes.data.status;
+      finalDurable = verifyRes.data.durable;
+      finalSha256 = verifyRes.data.verifiedSha256;
       statusError = verifyRes.data.error;
 
-      if (finalStatus === 'SERVER_VERIFIED' || finalStatus === 'FAILED' || finalStatus === 'REJECTED') {
+      if (
+        isDurablyStoredOnServer(finalStatus, finalDurable, finalSha256, photo.sha256) ||
+        finalStatus === 'FAILED' ||
+        finalStatus === 'REJECTED'
+      ) {
         break;
       }
     }
   }
 
-  // Strictly mark SERVER_VERIFIED and record verifiedAt; defer file deletion to retention pruning
-  if (finalStatus === 'SERVER_VERIFIED') {
+  // Only count as verified after both durable server DB storage and local SQLite persistence succeed
+  if (isDurablyStoredOnServer(finalStatus, finalDurable, finalSha256, photo.sha256)) {
     const verifiedAt = Date.now();
     await updatePhotoStatus(photo.id, 'SERVER_VERIFIED', {
       serverUploadId: uploadId,
@@ -288,26 +351,83 @@ async function uploadSinglePhoto(
       verifiedAt,
     });
     await incrementUploadedCount(1);
-    uploadSuccessSeq += 1;
     await updateSettings({
       lastConnectionStatus: 'Connected',
       lastConnectionError: null,
       lastServerConnectionAt: verifiedAt,
     });
-  } else {
-    await updatePhotoStatus(photo.id, 'FAILED', {
-      serverUploadId: uploadId,
-      errorMessage: statusError || "The server hasn't confirmed this upload was saved yet.",
-      incrementRetry: true,
-    });
+    uploadSuccessSeq += 1;
+    return { stopBatch: false };
   }
 
-  return { stopBatch: false };
+  await markPhotoUploadFailed(
+    photo.id,
+    statusError || "The server hasn't confirmed durable storage in its database yet.",
+    uploadId
+  );
+  return { stopBatch: false, failed: true };
+}
+
+async function scheduleForegroundRetryIfNeeded(
+  hadNetworkFailure: boolean
+): Promise<void> {
+  if (!isForegroundActive) {
+    return;
+  }
+
+  const latestSettings = await getSettings();
+  if (
+    !latestSettings.autoSync ||
+    !latestSettings.isPaired ||
+    !normalizeServerUrl(latestSettings.serverUrl)
+  ) {
+    return;
+  }
+
+  const pending = (await getPendingUploadPhotos()).filter((p) =>
+    tempFileExists(p.localUri)
+  );
+  if (pending.length === 0) {
+    return;
+  }
+
+  const hasFreshQueued = pending.some((p) => p.status === 'QUEUED');
+  let delayMs: number | null = null;
+
+  if (hasFreshQueued) {
+    delayMs = 250;
+  } else {
+    const minRetryCount = pending.reduce(
+      (min, p) => Math.min(min, p.retryCount),
+      Number.POSITIVE_INFINITY
+    );
+    const maxAutoRetries = hadNetworkFailure ? 1 : 3;
+    if (minRetryCount <= maxAutoRetries) {
+      delayMs = minRetryCount <= 1 ? 1450 : minRetryCount === 2 ? 3500 : 7000;
+    }
+  }
+
+  if (delayMs === null || !isForegroundActive) {
+    return;
+  }
+
+  clearScheduledRetry();
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    if (isForegroundActive) {
+      void syncScheduler.enqueueSync();
+    }
+  }, delayMs);
 }
 
 async function runSyncBatch(): Promise<void> {
+  clearScheduledRetry();
   isSyncing = true;
   notifyListeners();
+
+  let batchHadFailure = false;
+  let batchHadNetworkFailure = false;
+  let batchHadRevocation = false;
 
   try {
     const settings = await getSettings();
@@ -318,6 +438,12 @@ async function runSyncBatch(): Promise<void> {
 
     const token = await getDeviceToken();
     if (!token) {
+      await updateSettings({
+        isPaired: false,
+        isRegistered: false,
+        lastConnectionStatus: 'Not Connected',
+        lastConnectionError: REVOKED_DEVICE_ERROR,
+      });
       return;
     }
 
@@ -361,6 +487,16 @@ async function runSyncBatch(): Promise<void> {
         );
       }
 
+      if (outcome.revoked) {
+        batchHadRevocation = true;
+      }
+      if (outcome.failed) {
+        batchHadFailure = true;
+        if (outcome.networkFailed) {
+          batchHadNetworkFailure = true;
+        }
+      }
+
       notifyListeners();
       if (outcome.stopBatch) {
         break;
@@ -371,6 +507,9 @@ async function runSyncBatch(): Promise<void> {
     isSyncing = false;
     activeRun = null;
     notifyListeners();
+    if (batchHadFailure && !batchHadRevocation) {
+      void scheduleForegroundRetryIfNeeded(batchHadNetworkFailure);
+    }
   }
 }
 
@@ -387,6 +526,12 @@ export const syncScheduler: SyncScheduler = {
     }
     const token = await getDeviceToken();
     if (!token) {
+      await updateSettings({
+        isPaired: false,
+        isRegistered: false,
+        lastConnectionStatus: 'Not Connected',
+        lastConnectionError: REVOKED_DEVICE_ERROR,
+      });
       notifyListeners();
       return;
     }
@@ -407,6 +552,21 @@ export const syncScheduler: SyncScheduler = {
 
   getUploadSuccessSeq(): number {
     return uploadSuccessSeq;
+  },
+
+  getUploadFailureSeq(): number {
+    return uploadFailureSeq;
+  },
+
+  setAppForeground(active: boolean): void {
+    isForegroundActive = active;
+    if (!active) {
+      clearScheduledRetry();
+    }
+  },
+
+  cancelRetries(): void {
+    clearScheduledRetry();
   },
 
   subscribe(listener: () => void): () => void {

@@ -30,6 +30,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AmbientCanvas } from '../components/AmbientCanvas';
 import { GlassCard } from '../components/GlassCard';
 import { useAppState } from '../context/AppStateContext';
+import { normalizeServerUrl } from '../services/apiClient';
 import {
   formatBytes,
   getFileSize,
@@ -141,6 +142,35 @@ function formatRetentionLabel(
     return `${hours}h left`;
   }
   return `${hours}h ${mins}m left`;
+}
+
+function formatExactDeleteTime(deleteAtMs: number, nowMs: number): string {
+  const target = new Date(deleteAtMs);
+  const now = new Date(nowMs);
+  const timeText = target.toLocaleTimeString(undefined, {
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+  const isSameDay =
+    target.getFullYear() === now.getFullYear() &&
+    target.getMonth() === now.getMonth() &&
+    target.getDate() === now.getDate();
+  if (isSameDay) {
+    return timeText;
+  }
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  const isTomorrow =
+    target.getFullYear() === tomorrow.getFullYear() &&
+    target.getMonth() === tomorrow.getMonth() &&
+    target.getDate() === tomorrow.getDate();
+  if (isTomorrow) {
+    return `Tomorrow, ${timeText}`;
+  }
+  const dateText = target.toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+  });
+  return `${dateText}, ${timeText}`;
 }
 
 type TimelineListItem =
@@ -256,6 +286,7 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
   const blurTargetRef = useRef<React.ComponentRef<typeof View> | null>(null);
   const {
     settings,
+    isServerLive,
     cachedPhotos,
     refreshAll,
     clearVerifiedCache,
@@ -263,6 +294,11 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
     forceClearAllCache,
   } = useAppState();
   const theme = getTheme(settings.theme);
+  const isServerConnected =
+    settings.isPaired &&
+    Boolean(normalizeServerUrl(settings.serverUrl)) &&
+    settings.lastConnectionStatus === 'Connected' &&
+    isServerLive !== false;
 
   const [isAppActive, setIsAppActive] = useState(
     () => AppState.currentState === 'active'
@@ -289,6 +325,7 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
   const [isActionBusy, setIsActionBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [holdSecondsLeft, setHoldSecondsLeft] = useState<number | null>(null);
+  const [previewDeletePillWidth, setPreviewDeletePillWidth] = useState<number>(0);
 
   // Hold-to-force-erase refs
   const holdIntentTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -301,6 +338,7 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
   // Reanimated dock & liquid progress values
   const selectionProgress = useSharedValue(0);
   const redLiquidTranslateX = useSharedValue(-defaultDockWidth);
+  const previewDeleteLiquidX = useSharedValue(-200);
 
   // Only render real click_temp/ files tracked in SQLite
   const realPhotos = useMemo(
@@ -382,6 +420,13 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
     [clearHoldTimers, dockWidth, redLiquidTranslateX]
   );
 
+  const handlePreviewDeleteLayout = useCallback((event: LayoutChangeEvent) => {
+    const nextWidth = Math.round(event.nativeEvent.layout.width);
+    if (nextWidth > 0) {
+      setPreviewDeletePillWidth((prev) => (prev === nextWidth ? prev : nextWidth));
+    }
+  }, []);
+
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
       setIsAppActive(nextState === 'active');
@@ -410,6 +455,46 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
       clearInterval(intervalId);
     };
   }, [isAppActive, isFocused, refreshAll]);
+
+  useEffect(() => {
+    cancelAnimation(previewDeleteLiquidX);
+
+    if (
+      !previewPhoto ||
+      previewPhoto.status !== 'SERVER_VERIFIED' ||
+      settings.cacheRetentionMinutes === 0 ||
+      previewDeletePillWidth <= 0
+    ) {
+      previewDeleteLiquidX.value = -Math.max(previewDeletePillWidth, 200);
+      return;
+    }
+
+    const totalMs = settings.cacheRetentionMinutes * 60_000;
+    const verifiedAt = previewPhoto.verifiedAt ?? previewPhoto.updatedAt;
+    const elapsedMs = Math.max(0, Math.min(totalMs, Date.now() - verifiedAt));
+    const remainingMs = Math.max(0, totalMs - elapsedMs);
+    const remainingRatio = totalMs > 0 ? remainingMs / totalMs : 0;
+
+    previewDeleteLiquidX.value = -previewDeletePillWidth * remainingRatio;
+
+    if (remainingMs > 0 && isFocused && isAppActive) {
+      previewDeleteLiquidX.value = withTiming(0, {
+        duration: remainingMs,
+        easing: Easing.linear,
+      });
+    }
+
+    return () => {
+      cancelAnimation(previewDeleteLiquidX);
+    };
+  }, [
+    isAppActive,
+    isFocused,
+    previewDeleteLiquidX,
+    previewDeletePillWidth,
+    previewPhoto,
+    settings.cacheRetentionMinutes,
+  ]);
 
   useFocusEffect(
     useCallback(() => {
@@ -813,6 +898,10 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
 
   const redLiquidAnimatedStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: redLiquidTranslateX.value }],
+  }));
+
+  const previewDeleteLiquidAnimatedStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: previewDeleteLiquidX.value }],
   }));
 
   const renderTile = ({ item }: { item: QueuedPhotoRecord }) => {
@@ -1255,11 +1344,25 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
       {previewPhoto && (() => {
         const previewStatusIcon = getStatusIcon(previewPhoto.status);
         const previewStatusText = getPreviewStatusLabel(previewPhoto.status);
-        const previewRetentionLabel = formatRetentionLabel(
-          previewPhoto,
-          settings.cacheRetentionMinutes,
-          nowMs
-        );
+        const showDeleteProgress =
+          previewPhoto.status === 'SERVER_VERIFIED' &&
+          settings.cacheRetentionMinutes > 0;
+        const showKeptBadge =
+          previewPhoto.status === 'SERVER_VERIFIED' &&
+          settings.cacheRetentionMinutes === 0;
+        const exactDeleteTimeText = showDeleteProgress
+          ? formatExactDeleteTime(
+              (previewPhoto.verifiedAt ?? previewPhoto.updatedAt) +
+                settings.cacheRetentionMinutes * 60_000,
+              nowMs
+            )
+          : null;
+        const unbackedDeleteNote =
+          previewPhoto.status !== 'SERVER_VERIFIED'
+            ? isServerConnected
+              ? 'Not backed up yet, so it cannot be deleted automatically.'
+              : 'Not connected to the server and not backed up yet, so it cannot be deleted automatically.'
+            : null;
         const previewSizeBytes =
           getFileSize(previewPhoto.localUri) || previewPhoto.sizeBytes;
         const previewDateText = new Date(previewPhoto.createdAt).toLocaleString(
@@ -1317,21 +1420,14 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
                   />
                   <Text style={styles.previewBadgeText}>{previewStatusText}</Text>
                 </View>
-                {previewRetentionLabel && (
+                {showKeptBadge && (
                   <View style={styles.previewRetentionPill}>
                     <Ionicons
                       name="time-outline"
                       size={14}
                       color={brandColors.syncSage}
                     />
-                    <Text
-                      style={[
-                        styles.previewRetentionText,
-                        tabularNumsStyle,
-                      ]}
-                    >
-                      {previewRetentionLabel}
-                    </Text>
+                    <Text style={styles.previewRetentionText}>Kept</Text>
                   </View>
                 )}
               </View>
@@ -1369,17 +1465,15 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
                   }}
                   style={({ pressed }) => [
                     styles.previewActionPill,
-                    styles.circleButtonDark,
-                    pressed && styles.controlPressed,
+                    pressed && !isActionBusy && !isClearing && styles.controlPressed,
                   ]}
                 >
-                  <View pointerEvents="none" style={styles.pillSurfaceClip}>
-                    <Image
-                      source={require('../../assets/pill-glass-clear-base.png')}
-                      resizeMode="stretch"
-                      style={StyleSheet.absoluteFill}
-                    />
-                  </View>
+                  <Image
+                    source={require('../../assets/pill-glass-done-base.png')}
+                    resizeMode="stretch"
+                    pointerEvents="none"
+                    style={[StyleSheet.absoluteFill, styles.previewPillBgImage]}
+                  />
                   <View style={styles.clearPillContent}>
                     <Ionicons
                       name="share-social-outline"
@@ -1396,34 +1490,72 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
                   accessibilityRole="button"
                   accessibilityLabel="Delete local photo"
                   disabled={isActionBusy || isClearing}
+                  onLayout={handlePreviewDeleteLayout}
                   onPress={() => {
                     confirmDeletePhotos([previewPhoto], () => setPreviewPhotoId(null));
                   }}
                   style={({ pressed }) => [
                     styles.previewActionPill,
-                    styles.circleButtonRose,
-                    pressed && styles.controlPressed,
+                    pressed && !isActionBusy && !isClearing && styles.controlPressed,
                   ]}
                 >
-                  <View pointerEvents="none" style={styles.pillSurfaceClip}>
-                    <Image
-                      source={require('../../assets/circle-glass-rose.png')}
-                      resizeMode="stretch"
-                      style={StyleSheet.absoluteFill}
-                    />
-                  </View>
-                  <View style={styles.clearPillContent}>
-                    <Ionicons
-                      name="trash-outline"
-                      size={18}
-                      color={CANCEL_ROSE}
-                    />
-                    <Text style={[typography.labelLg, { color: CANCEL_ROSE }]}>
-                      Delete
-                    </Text>
-                  </View>
+                  <Image
+                    source={require('../../assets/pill-glass-cancel.png')}
+                    resizeMode="stretch"
+                    pointerEvents="none"
+                    style={[StyleSheet.absoluteFill, styles.previewPillBgImage]}
+                  />
+                  {showDeleteProgress && previewDeletePillWidth > 0 && (
+                    <Animated.View
+                      pointerEvents="none"
+                      style={[
+                        styles.previewDeleteLiquidWrap,
+                        { width: previewDeletePillWidth },
+                        previewDeleteLiquidAnimatedStyle,
+                      ]}
+                    >
+                      <Image
+                        source={require('../../assets/pill-glass-clear-red-liquid.png')}
+                        resizeMode="stretch"
+                        style={styles.previewPillBgImage}
+                      />
+                    </Animated.View>
+                  )}
+                  {exactDeleteTimeText ? (
+                    <View style={styles.previewDeleteContent}>
+                      <Text
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.82}
+                        style={[
+                          typography.labelLg,
+                          styles.previewDeleteTimeText,
+                          tabularNumsStyle,
+                        ]}
+                      >
+                        Deletes at {exactDeleteTimeText}
+                      </Text>
+                    </View>
+                  ) : (
+                    <View style={styles.clearPillContent}>
+                      <Ionicons
+                        name="trash-outline"
+                        size={18}
+                        color={CANCEL_ROSE}
+                      />
+                      <Text style={[typography.labelLg, { color: CANCEL_ROSE }]}>
+                        Delete
+                      </Text>
+                    </View>
+                  )}
                 </Pressable>
               </View>
+
+              {unbackedDeleteNote && (
+                <Text style={[typography.bodySm, styles.previewDeleteNote]}>
+                  {unbackedDeleteNote}
+                </Text>
+              )}
             </View>
           </View>
         );
@@ -1669,18 +1801,15 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: 6,
     bottom: 6,
-    backgroundColor: 'rgba(10, 14, 20, 0.74)',
-    borderWidth: 0.75,
-    borderColor: 'rgba(255, 255, 255, 0.18)',
-    borderRadius: radii.full,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
   },
   retentionBadgeText: {
     color: brandColors.glassWhite,
     fontSize: 10,
     fontWeight: '600',
     lineHeight: 13,
+    textShadowColor: 'rgba(0, 0, 0, 0.92)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 4,
   },
   previewOverlay: {
     backgroundColor: 'rgba(6, 9, 13, 0.96)',
@@ -1750,19 +1879,48 @@ const styles = StyleSheet.create({
   },
   previewActionRow: {
     flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
+    width: '100%',
+    maxWidth: 340,
     gap: spacing.gutterMd,
   },
   previewActionPill: {
-    minWidth: 132,
+    flex: 1,
     height: DOCK_HEIGHT,
     borderRadius: DOCK_RADIUS,
-    borderWidth: 1,
     overflow: 'hidden',
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
-    paddingHorizontal: 18,
+  },
+  previewPillBgImage: {
+    width: '100%',
+    height: '100%',
+  },
+  previewDeleteLiquidWrap: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    height: DOCK_HEIGHT,
+    borderRadius: DOCK_RADIUS,
+    overflow: 'hidden',
+  },
+  previewDeleteContent: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 10,
+    zIndex: 2,
+  },
+  previewDeleteTimeText: {
+    color: '#FFE4E6',
+    fontSize: 13,
+    textAlign: 'center',
+    textShadowColor: 'rgba(0, 0, 0, 0.55)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 3,
+  },
+  previewDeleteNote: {
+    color: 'rgba(229, 161, 161, 0.88)',
+    textAlign: 'center',
+    maxWidth: 340,
   },
 });

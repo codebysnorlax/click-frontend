@@ -1,6 +1,7 @@
 import { File } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
 import type {
+  ApiErrorCode,
   ApiResult,
   CustomHeader,
   DeviceMeResponse,
@@ -18,6 +19,15 @@ const CUSTOM_HEADERS_KEY = 'click_custom_headers';
 const MAX_CUSTOM_HEADERS = 3;
 const METADATA_TIMEOUT_MS = 10_000;
 const CONTENT_UPLOAD_TIMEOUT_MS = 60_000;
+export const REVOKED_DEVICE_ERROR =
+  'Device access was revoked on the server. Pair this device again.';
+
+export function isAuthRevokedStatus(
+  status?: number,
+  code?: ApiErrorCode
+): boolean {
+  return status === 401 || code === 'NO_TOKEN';
+}
 
 const RESERVED_HEADER_NAMES = new Set([
   'authorization',
@@ -708,13 +718,32 @@ export async function probeReachableServerUrl(
   });
 }
 
-async function attemptHealthPing(
+export interface ServerHealthPingResult {
+  ok: boolean;
+  pingMs: number | null;
+  usedFallback?: boolean;
+  revoked?: boolean;
+  error?: string;
+  serverId?: string;
+  serverVersion?: string;
+  apiVersion?: string;
+  deviceName?: string;
+}
+
+async function attemptAuthHealthPing(
   baseUrl: string,
   headers: Record<string, string>,
   timeoutMs: number
 ): Promise<
-  | { ok: true; pingMs: number }
-  | { ok: false; isNetworkOrTimeout: boolean; error: string }
+  | {
+      ok: true;
+      pingMs: number;
+      serverId?: string;
+      serverVersion?: string;
+      apiVersion?: string;
+      deviceName?: string;
+    }
+  | { ok: false; isNetworkOrTimeout: boolean; revoked: boolean; error: string }
 > {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -725,32 +754,72 @@ async function attemptHealthPing(
   const startedAt = nowFn();
 
   try {
-    const res = await fetch(`${baseUrl}/health`, {
+    const res = await fetch(`${baseUrl}/api/v1/devices/me`, {
       method: 'GET',
       headers,
       signal: controller.signal,
     });
     const elapsed = nowFn() - startedAt;
     const pingMs = Math.min(999, Math.max(0, Math.round(elapsed)));
-    if (res.status === 200) {
+
+    if (res.status === 401) {
+      const msg = await parseErrorMessage(res);
+      return {
+        ok: false,
+        isNetworkOrTimeout: false,
+        revoked: true,
+        error: msg || REVOKED_DEVICE_ERROR,
+      };
+    }
+
+    if (!res.ok) {
+      const msg = await parseErrorMessage(res);
+      return {
+        ok: false,
+        isNetworkOrTimeout: false,
+        revoked: false,
+        error: msg,
+      };
+    }
+
+    const text = await res.text();
+    if (!text) {
       return { ok: true, pingMs };
     }
-    return {
-      ok: false,
-      isNetworkOrTimeout: false,
-      error: formatHttpStatusError(res.status),
-    };
+    try {
+      const parsed = JSON.parse(text) as Partial<DeviceMeResponse>;
+      if (parsed.registered === false) {
+        return {
+          ok: false,
+          isNetworkOrTimeout: false,
+          revoked: true,
+          error: REVOKED_DEVICE_ERROR,
+        };
+      }
+      return {
+        ok: true,
+        pingMs,
+        serverId: parsed.serverId,
+        serverVersion: parsed.serverVersion,
+        apiVersion: parsed.apiVersion,
+        deviceName: parsed.deviceName,
+      };
+    } catch {
+      return { ok: true, pingMs };
+    }
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
       return {
         ok: false,
         isNetworkOrTimeout: true,
+        revoked: false,
         error: 'Connection timed out. Make sure the server is running and reachable.',
       };
     }
     return {
       ok: false,
       isNetworkOrTimeout: true,
+      revoked: false,
       error: formatNetworkError(
         err,
         "Couldn't reach the server. Check your connection and server URL."
@@ -765,7 +834,7 @@ export async function pingServerHealth(
   serverUrl: string,
   fallbackServerUrl?: string,
   timeoutMs = 2500
-): Promise<{ ok: boolean; pingMs: number | null; usedFallback?: boolean; error?: string }> {
+): Promise<ServerHealthPingResult> {
   const baseUrl = normalizeServerUrl(serverUrl);
   if (!baseUrl) {
     return {
@@ -775,31 +844,53 @@ export async function pingServerHealth(
     };
   }
 
-  const headers = await buildRequestHeaders({ Accept: 'application/json' });
-  const primary = await attemptHealthPing(baseUrl, headers, timeoutMs);
+  const token = await getDeviceToken();
+  if (!token) {
+    return {
+      ok: false,
+      pingMs: null,
+      revoked: true,
+      error: REVOKED_DEVICE_ERROR,
+    };
+  }
+
+  const headers = await buildRequestHeaders({
+    Accept: 'application/json',
+    Authorization: `Bearer ${token}`,
+  });
+  const primary = await attemptAuthHealthPing(baseUrl, headers, timeoutMs);
   if (primary.ok) {
     return {
       ok: true,
       pingMs: primary.pingMs,
       usedFallback: false,
+      serverId: primary.serverId,
+      serverVersion: primary.serverVersion,
+      apiVersion: primary.apiVersion,
+      deviceName: primary.deviceName,
     };
   }
 
   if (primary.isNetworkOrTimeout) {
     const fallbackBase = fallbackServerUrl ? normalizeServerUrl(fallbackServerUrl) : null;
     if (fallbackBase && fallbackBase !== baseUrl) {
-      const fallback = await attemptHealthPing(fallbackBase, headers, timeoutMs);
+      const fallback = await attemptAuthHealthPing(fallbackBase, headers, timeoutMs);
       if (fallback.ok) {
         return {
           ok: true,
           pingMs: fallback.pingMs,
           usedFallback: true,
+          serverId: fallback.serverId,
+          serverVersion: fallback.serverVersion,
+          apiVersion: fallback.apiVersion,
+          deviceName: fallback.deviceName,
         };
       }
       return {
         ok: false,
         pingMs: null,
         usedFallback: true,
+        revoked: fallback.revoked,
         error: fallback.error,
       };
     }
@@ -808,6 +899,7 @@ export async function pingServerHealth(
   return {
     ok: false,
     pingMs: null,
+    revoked: primary.revoked,
     error: primary.error,
   };
 }

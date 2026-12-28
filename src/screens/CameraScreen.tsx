@@ -136,6 +136,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
     serverPingMs,
     isServerLive,
     uploadSuccessSeq,
+    uploadFailureSeq,
     registerHealthMonitor,
     updateAppSettings,
     acceptCapturedPhoto,
@@ -976,6 +977,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
             state={statusDotState}
             pingMs={serverPingMs}
             uploadSuccessSeq={uploadSuccessSeq}
+            uploadFailureSeq={uploadFailureSeq}
             onPress={() => setShowStatusTooltip((prev) => !prev)}
           />
         </View>
