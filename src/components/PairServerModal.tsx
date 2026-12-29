@@ -401,15 +401,18 @@ export const PairServerModal: React.FC<PairServerModalProps> = ({
   return (
     <View
       ref={overlayRef}
+      collapsable={false}
       onLayout={measureOverlayBounds}
       style={[StyleSheet.absoluteFill, styles.overlayRoot]}
     >
       <BlurView
+        collapsable={false}
+        pointerEvents="none"
         blurTarget={blurTarget}
         blurMethod="dimezisBlurView"
-        tint="default"
+        tint={themeMode === 'dark' ? 'dark' : 'light'}
         intensity={72}
-        blurReductionFactor={2}
+        blurReductionFactor={4}
         style={StyleSheet.absoluteFill}
       />
       <Pressable
@@ -457,7 +460,7 @@ export const PairServerModal: React.FC<PairServerModalProps> = ({
           >
             <GlassCard
               themeMode={themeMode}
-              blurTarget={blurTarget}
+              blurTarget={Platform.OS === 'ios' ? blurTarget : undefined}
               variant="modal"
               borderRadius={radii.md}
               style={styles.modalCard}

@@ -7,6 +7,7 @@ import {
   NativeScrollEvent,
   NativeSyntheticEvent,
   PanResponder,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -1733,13 +1734,18 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
       />
 
       {removeConnectionStep > 0 && (
-        <View style={[StyleSheet.absoluteFill, styles.modalOverlayRoot]}>
+        <View
+          collapsable={false}
+          style={[StyleSheet.absoluteFill, styles.modalOverlayRoot]}
+        >
           <BlurView
+            collapsable={false}
+            pointerEvents="none"
             blurTarget={blurTargetRef}
             blurMethod="dimezisBlurView"
-            tint="default"
+            tint={isDark ? 'dark' : 'light'}
             intensity={72}
-            blurReductionFactor={2}
+            blurReductionFactor={4}
             style={StyleSheet.absoluteFill}
           />
           <Pressable
@@ -1762,7 +1768,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
 
           <GlassCard
             themeMode={settings.theme}
-            blurTarget={blurTargetRef}
+            blurTarget={Platform.OS === 'ios' ? blurTargetRef : undefined}
             variant="modal"
             borderRadius={radii.md}
             style={styles.removeModalCard}

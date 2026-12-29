@@ -36,6 +36,7 @@ export const GlassCard: React.FC<GlassCardProps> = ({
 
   return (
     <View
+      collapsable={false}
       style={[
         styles.container,
         {
@@ -48,11 +49,13 @@ export const GlassCard: React.FC<GlassCardProps> = ({
     >
       {blurTarget ? (
         <BlurView
+          collapsable={false}
+          pointerEvents="none"
           blurTarget={blurTarget}
           blurMethod="dimezisBlurView"
           tint={theme.glassTint}
           intensity={resolvedIntensity}
-          blurReductionFactor={Platform.OS === 'android' ? 2 : undefined}
+          blurReductionFactor={Platform.OS === 'android' ? 4 : undefined}
           style={StyleSheet.absoluteFill}
         />
       ) : null}
