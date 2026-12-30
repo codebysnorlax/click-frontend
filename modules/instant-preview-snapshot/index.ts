@@ -10,6 +10,17 @@ interface InstantPreviewSnapshotNativeModule {
   capturePreviewAsync(viewTag?: number): Promise<PreviewSnapshotResult | null>;
   flipJpegHorizontalAsync(sourceUri: string, destUri: string): Promise<string>;
   getDeviceUidAsync?(): Promise<string | null>;
+  focusAtPointAsync?(
+    viewTag: number | undefined,
+    normX: number,
+    normY: number,
+    lockFocus: boolean
+  ): Promise<boolean>;
+  setExposureCompensationAsync?(
+    viewTag: number | undefined,
+    normalizedBias: number
+  ): Promise<boolean>;
+  cancelFocusAsync?(viewTag?: number): Promise<boolean>;
 }
 
 const NativeModule =
@@ -19,6 +30,10 @@ const NativeModule =
 
 export function isInstantPreviewAvailable(): boolean {
   return NativeModule !== null;
+}
+
+export function isExposureControlAvailable(): boolean {
+  return typeof NativeModule?.setExposureCompensationAsync === 'function';
 }
 
 export async function getDeviceUidAsync(): Promise<string | null> {
@@ -53,4 +68,45 @@ export async function flipJpegHorizontalAsync(
     return sourceUri;
   }
   return NativeModule.flipJpegHorizontalAsync(sourceUri, destUri);
+}
+
+export async function focusAtPointAsync(
+  viewTag: number | undefined,
+  normX: number,
+  normY: number,
+  lockFocus: boolean
+): Promise<boolean> {
+  if (!NativeModule?.focusAtPointAsync) {
+    return false;
+  }
+  try {
+    return await NativeModule.focusAtPointAsync(viewTag, normX, normY, lockFocus);
+  } catch {
+    return false;
+  }
+}
+
+export async function setExposureCompensationAsync(
+  viewTag: number | undefined,
+  normalizedBias: number
+): Promise<boolean> {
+  if (!NativeModule?.setExposureCompensationAsync) {
+    return false;
+  }
+  try {
+    return await NativeModule.setExposureCompensationAsync(viewTag, normalizedBias);
+  } catch {
+    return false;
+  }
+}
+
+export async function cancelFocusAsync(viewTag?: number): Promise<boolean> {
+  if (!NativeModule?.cancelFocusAsync) {
+    return false;
+  }
+  try {
+    return await NativeModule.cancelFocusAsync(viewTag);
+  } catch {
+    return false;
+  }
 }

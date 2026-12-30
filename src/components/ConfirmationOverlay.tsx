@@ -249,6 +249,42 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
     stageWidth,
   ]);
 
+  const portraitDestRect = useMemo<SourceRect>(() => {
+    if (virtualRotationDeg === 0) {
+      return destRect;
+    }
+    const scx = destRect.x + destRect.width / 2 - stageWidth / 2;
+    const scy = destRect.y + destRect.height / 2 - stageHeight / 2;
+    const centerX =
+      containerWidth / 2 + (virtualRotationDeg === 90 ? -scy : scy);
+    const centerY =
+      containerHeight / 2 + (virtualRotationDeg === 90 ? scx : -scx);
+    const width = destRect.height;
+    const height = destRect.width;
+    return {
+      x: centerX - width / 2,
+      y: centerY - height / 2,
+      width,
+      height,
+    };
+  }, [
+    containerHeight,
+    containerWidth,
+    destRect,
+    stageHeight,
+    stageWidth,
+    virtualRotationDeg,
+  ]);
+
+  const isRotatedPhotoBitmap =
+    virtualRotationDeg !== 0 &&
+    !capture?.previewTempUri &&
+    !(
+      capture?.photoWidth &&
+      capture?.photoHeight &&
+      capture.photoWidth < capture.photoHeight
+    );
+
   const initTransforms = useMemo(() => {
     if (!capture) {
       return { scaleX: 1, scaleY: 1, translateX: 0, translateY: 0 };
@@ -257,31 +293,42 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
     const srcCenterX = sourceRect.x + sourceRect.width / 2;
     const srcCenterY = sourceRect.y + sourceRect.height / 2;
 
-    const px = srcCenterX - containerWidth / 2;
-    const py = srcCenterY - containerHeight / 2;
-    const stageSrcCenterX =
-      stageWidth / 2 +
-      (virtualRotationDeg === 90 ? py : virtualRotationDeg === -90 ? -py : px);
-    const stageSrcCenterY =
-      stageHeight / 2 +
-      (virtualRotationDeg === 90 ? -px : virtualRotationDeg === -90 ? px : py);
+    if (isRotatedPhotoBitmap) {
+      const px = srcCenterX - containerWidth / 2;
+      const py = srcCenterY - containerHeight / 2;
+      const stageSrcCenterX =
+        stageWidth / 2 +
+        (virtualRotationDeg === 90 ? py : virtualRotationDeg === -90 ? -py : px);
+      const stageSrcCenterY =
+        stageHeight / 2 +
+        (virtualRotationDeg === 90 ? -px : virtualRotationDeg === -90 ? px : py);
+      const srcWidthInStage = sourceRect.height;
+      const srcHeightInStage = sourceRect.width;
 
-    const srcWidthInStage =
-      virtualRotationDeg !== 0 ? sourceRect.height : sourceRect.width;
-    const srcHeightInStage =
-      virtualRotationDeg !== 0 ? sourceRect.width : sourceRect.height;
+      return {
+        scaleX: destRect.width > 0 ? srcWidthInStage / destRect.width : 1,
+        scaleY: destRect.height > 0 ? srcHeightInStage / destRect.height : 1,
+        translateX: stageSrcCenterX - (destRect.x + destRect.width / 2),
+        translateY: stageSrcCenterY - (destRect.y + destRect.height / 2),
+      };
+    }
+
+    const dstCenterX = portraitDestRect.x + portraitDestRect.width / 2;
+    const dstCenterY = portraitDestRect.y + portraitDestRect.height / 2;
 
     return {
-      scaleX: destRect.width > 0 ? srcWidthInStage / destRect.width : 1,
-      scaleY: destRect.height > 0 ? srcHeightInStage / destRect.height : 1,
-      translateX: stageSrcCenterX - (destRect.x + destRect.width / 2),
-      translateY: stageSrcCenterY - (destRect.y + destRect.height / 2),
+      scaleX: portraitDestRect.width > 0 ? sourceRect.width / portraitDestRect.width : 1,
+      scaleY: portraitDestRect.height > 0 ? sourceRect.height / portraitDestRect.height : 1,
+      translateX: srcCenterX - dstCenterX,
+      translateY: srcCenterY - dstCenterY,
     };
   }, [
     capture,
     containerHeight,
     containerWidth,
     destRect,
+    isRotatedPhotoBitmap,
+    portraitDestRect,
     stageHeight,
     stageWidth,
     virtualRotationDeg,
@@ -380,18 +427,23 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
       const barWidth = Math.min(containerWidth - spacing.gutterXl * 2, 320);
       const portraitCloudX = containerWidth / 2 - (barWidth / 2 - 24);
       const portraitCloudY = containerHeight - (insets.bottom + spacing.gutterXl + 24);
-      const cpx = portraitCloudX - containerWidth / 2;
-      const cpy = portraitCloudY - containerHeight / 2;
-      const cloudCenterX =
-        stageWidth / 2 +
-        (virtualRotationDeg === 90 ? cpy : virtualRotationDeg === -90 ? -cpy : cpx);
-      const cloudCenterY =
-        stageHeight / 2 +
-        (virtualRotationDeg === 90 ? -cpx : virtualRotationDeg === -90 ? cpx : cpy);
-      const cardCenterX = destRect.x + destRect.width / 2;
-      const cardCenterY = destRect.y + destRect.height / 2;
-      const targetX = cloudCenterX - cardCenterX;
-      const targetY = cloudCenterY - cardCenterY;
+      let targetX: number;
+      let targetY: number;
+      if (isRotatedPhotoBitmap) {
+        const cpx = portraitCloudX - containerWidth / 2;
+        const cpy = portraitCloudY - containerHeight / 2;
+        const cloudCenterX =
+          stageWidth / 2 +
+          (virtualRotationDeg === 90 ? cpy : virtualRotationDeg === -90 ? -cpy : cpx);
+        const cloudCenterY =
+          stageHeight / 2 +
+          (virtualRotationDeg === 90 ? -cpx : virtualRotationDeg === -90 ? cpx : cpy);
+        targetX = cloudCenterX - (destRect.x + destRect.width / 2);
+        targetY = cloudCenterY - (destRect.y + destRect.height / 2);
+      } else {
+        targetX = portraitCloudX - (portraitDestRect.x + portraitDestRect.width / 2);
+        targetY = portraitCloudY - (portraitDestRect.y + portraitDestRect.height / 2);
+      }
 
       backdropOpacity.value = withTiming(0, {
         duration: 150,
@@ -451,7 +503,12 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
       finishAccept,
       finishCancel,
       insets.bottom,
+      isRotatedPhotoBitmap,
       pillsOpacity,
+      portraitDestRect.height,
+      portraitDestRect.width,
+      portraitDestRect.x,
+      portraitDestRect.y,
       stageHeight,
       stageWidth,
       virtualRotationDeg,
@@ -671,12 +728,57 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
   const displayUri =
     useFallbackUri && capture.fallbackUri ? capture.fallbackUri : capture.localUri;
 
+  const cardRect = isRotatedPhotoBitmap ? destRect : portraitDestRect;
+  const cardLayer = (
+    <Animated.View
+      pointerEvents="none"
+      style={[
+        styles.floatingCard,
+        {
+          left: cardRect.x,
+          top: cardRect.y,
+          width: cardRect.width,
+          height: cardRect.height,
+        },
+        cardAnimatedStyle,
+      ]}
+    >
+      <Animated.View style={[styles.floatingCardClip, cardClipAnimatedStyle]}>
+        <Image
+          source={{ uri: displayUri }}
+          fadeDuration={0}
+          onLoad={handlePreviewImageLoad}
+          onError={() => {
+            if (!useFallbackUri && capture.fallbackUri) {
+              setUseFallbackUri(true);
+            } else {
+              handlePreviewImageLoad();
+            }
+          }}
+          style={styles.previewImage}
+          resizeMode="cover"
+        />
+      </Animated.View>
+    </Animated.View>
+  );
+
   return (
     <View
       onLayout={handleContainerLayout}
       style={[StyleSheet.absoluteFill, styles.container]}
     >
+      {/* Translucent dark scrim keeping live CameraView visible behind the card */}
+      <Animated.View
+        pointerEvents="none"
+        style={[StyleSheet.absoluteFill, styles.scrim, backdropAnimatedStyle]}
+      />
+
+      {/* Portrait preview bitmaps stay unrotated to match the locked portrait viewfinder */}
+      {!isRotatedPhotoBitmap ? cardLayer : null}
+
+      {/* Rotated stage holds action pills (and landscape-rotated fallback JPEGs) */}
       <View
+        pointerEvents="box-none"
         style={{
           position: 'absolute',
           left: (containerWidth - stageWidth) / 2,
@@ -689,44 +791,7 @@ export const ConfirmationOverlay: React.FC<ConfirmationOverlayProps> = ({
               : undefined,
         }}
       >
-        {/* Translucent dark scrim keeping live CameraView visible behind the card */}
-        <Animated.View
-          pointerEvents="none"
-          style={[StyleSheet.absoluteFill, styles.scrim, backdropAnimatedStyle]}
-        />
-
-        {/* Single continuous floating photo layer laid out once at destRect */}
-        <Animated.View
-          pointerEvents="none"
-          style={[
-            styles.floatingCard,
-            {
-              left: destRect.x,
-              top: destRect.y,
-              width: destRect.width,
-              height: destRect.height,
-            },
-            cardAnimatedStyle,
-          ]}
-        >
-          <Animated.View style={[styles.floatingCardClip, cardClipAnimatedStyle]}>
-            <Image
-              source={{ uri: displayUri }}
-              fadeDuration={0}
-              resizeMethod="resize"
-              onLoad={handlePreviewImageLoad}
-              onError={() => {
-                if (!useFallbackUri && capture.fallbackUri) {
-                  setUseFallbackUri(true);
-                } else {
-                  handlePreviewImageLoad();
-                }
-              }}
-              style={styles.previewImage}
-              resizeMode="cover"
-            />
-          </Animated.View>
-        </Animated.View>
+        {isRotatedPhotoBitmap ? cardLayer : null}
 
         {/* 3D Convex Liquid-Glass Cancel / Done Pills */}
         <Animated.View

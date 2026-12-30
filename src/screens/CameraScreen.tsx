@@ -22,12 +22,19 @@ import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import {
+  cancelFocusAsync,
   capturePreviewAsync,
   flipJpegHorizontalAsync,
+  focusAtPointAsync,
+  isExposureControlAvailable,
   isInstantPreviewAvailable,
+  setExposureCompensationAsync,
 } from '../../modules/instant-preview-snapshot';
 import { AmbientCanvas } from '../components/AmbientCanvas';
-import { CameraOptionsMenu } from '../components/CameraOptionsMenu';
+import {
+  CameraFocusMode,
+  CameraOptionsMenu,
+} from '../components/CameraOptionsMenu';
 import {
   ConfirmationOverlay,
   PendingCapture,
@@ -67,6 +74,55 @@ function mapAspectToCameraRatio(option: CameraAspectOption): CameraRatio {
     default:
       return '4:3';
   }
+}
+
+function getTargetAspectRatio(option: CameraAspectOption): number {
+  switch (option) {
+    case 'Full':
+    case '9:16':
+      return 16 / 9;
+    case '1:1':
+      return 1;
+    case '3:4':
+    default:
+      return 4 / 3;
+  }
+}
+
+function pickBestPictureSize(
+  sizes: string[],
+  aspectRatio: CameraAspectOption
+): string | undefined {
+  const parsed: Array<{ raw: string; width: number; height: number; pixels: number; ratio: number }> = [];
+  for (const raw of sizes) {
+    const match = /^(\d+)x(\d+)$/.exec(raw.trim());
+    if (!match) continue;
+    const width = Number(match[1]);
+    const height = Number(match[2]);
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+      continue;
+    }
+    const longSide = Math.max(width, height);
+    const shortSide = Math.min(width, height);
+    parsed.push({
+      raw: raw.trim(),
+      width,
+      height,
+      pixels: width * height,
+      ratio: longSide / shortSide,
+    });
+  }
+
+  if (parsed.length === 0) {
+    return undefined;
+  }
+
+  const targetRatio = getTargetAspectRatio(aspectRatio);
+  const matching = parsed.filter((s) => Math.abs(s.ratio - targetRatio) <= 0.03);
+  const pool = matching.length > 0 ? matching : parsed;
+
+  pool.sort((a, b) => b.pixels - a.pixels);
+  return pool[0]?.raw;
 }
 
 function computeContainSize(
@@ -188,6 +244,48 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   const [showZoomDial, setShowZoomDial] = useState(false);
   const [shutterPulse, setShutterPulse] = useState(0);
   const [cameraRecoveryNonce, setCameraRecoveryNonce] = useState(0);
+  const [selectedPictureSize, setSelectedPictureSize] = useState<string | undefined>(
+    undefined
+  );
+  const [focusMode, setFocusMode] = useState<CameraFocusMode>('auto');
+  const [expoFallbackAutoFocus, setExpoFallbackAutoFocus] = useState<'on' | 'off'>('off');
+  const [focusPoint, setFocusPoint] = useState<{
+    x: number;
+    y: number;
+    locked: boolean;
+    key: number;
+  } | null>(null);
+  const [exposureBias, setExposureBias] = useState(0);
+  const [isAdjustingBrightness, setIsAdjustingBrightness] = useState(false);
+  const [exposureNotice, setExposureNotice] = useState<string | null>(null);
+  const focusFadeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const focusHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const expoFocusPulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const expoFocusTriggerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const exposureNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const exposureHintShownRef = useRef(false);
+  const lastTapRef = useRef<{ x: number; y: number; at: number } | null>(null);
+  const focusScaleAnim = useRef(new Animated.Value(1)).current;
+  const focusOpacityAnim = useRef(new Animated.Value(0)).current;
+  const exposureBiasRef = useRef(0);
+  const lastAppliedExposureAtRef = useRef(0);
+  const focusPointRef = useRef(focusPoint);
+  focusPointRef.current = focusPoint;
+  const focusGestureRef = useRef<{
+    tapX: number;
+    tapY: number;
+    startBias: number;
+    dragStartDy: number;
+    movedFar: boolean;
+    mode: 'pending' | 'drag' | 'locked';
+  }>({
+    tapX: 0,
+    tapY: 0,
+    startBias: 0,
+    dragStartDy: 0,
+    movedFar: false,
+    mode: 'pending',
+  });
 
   const hydratedCameraPrefsRef = useRef(false);
   useEffect(() => {
@@ -363,12 +461,506 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
     setIsCapturing(false);
   }, []);
 
+  const clearFocusTimers = useCallback(() => {
+    if (focusFadeTimerRef.current) {
+      clearTimeout(focusFadeTimerRef.current);
+      focusFadeTimerRef.current = null;
+    }
+    if (focusHoldTimerRef.current) {
+      clearTimeout(focusHoldTimerRef.current);
+      focusHoldTimerRef.current = null;
+    }
+    if (expoFocusPulseTimerRef.current) {
+      clearTimeout(expoFocusPulseTimerRef.current);
+      expoFocusPulseTimerRef.current = null;
+    }
+    if (expoFocusTriggerTimerRef.current) {
+      clearTimeout(expoFocusTriggerTimerRef.current);
+      expoFocusTriggerTimerRef.current = null;
+    }
+  }, []);
+
+  const showExposureNotice = useCallback((message: string) => {
+    setExposureNotice(message);
+    if (exposureNoticeTimerRef.current) {
+      clearTimeout(exposureNoticeTimerRef.current);
+    }
+    exposureNoticeTimerRef.current = setTimeout(() => {
+      exposureNoticeTimerRef.current = null;
+      setExposureNotice(null);
+    }, 2800);
+  }, []);
+
+  const scheduleFocusFade = useCallback(
+    (delayMs = 2000) => {
+      if (focusFadeTimerRef.current) {
+        clearTimeout(focusFadeTimerRef.current);
+        focusFadeTimerRef.current = null;
+      }
+      focusFadeTimerRef.current = setTimeout(() => {
+        Animated.timing(focusOpacityAnim, {
+          toValue: 0,
+          duration: 240,
+          useNativeDriver: true,
+        }).start(({ finished }) => {
+          if (finished) {
+            setFocusPoint(null);
+          }
+        });
+      }, delayMs);
+    },
+    [focusOpacityAnim]
+  );
+
+  const resetFocusToAuto = useCallback(
+    (keepMode = false) => {
+      clearFocusTimers();
+      lastTapRef.current = null;
+      focusScaleAnim.stopAnimation();
+      focusOpacityAnim.stopAnimation();
+      focusOpacityAnim.setValue(0);
+      setFocusPoint(null);
+      setIsAdjustingBrightness(false);
+      exposureBiasRef.current = 0;
+      setExposureBias(0);
+      setExpoFallbackAutoFocus('off');
+      if (!keepMode) {
+        setFocusMode('auto');
+      }
+      if (isInstantPreviewAvailable()) {
+        const viewTag = findNodeHandle(viewfinderRef.current) ?? undefined;
+        void cancelFocusAsync(viewTag);
+        void setExposureCompensationAsync(viewTag, 0);
+      }
+    },
+    [clearFocusTimers, focusOpacityAnim, focusScaleAnim]
+  );
+
+  const triggerFocusAt = useCallback(
+    (frameX: number, frameY: number, modeOverride?: CameraFocusMode) => {
+      if (!cameraReady || pendingCapture || countdownRemaining !== null) {
+        return;
+      }
+      const activeMode = modeOverride ?? focusMode;
+      const isManualLock = activeMode === 'manual';
+      const clampedX = Math.min(
+        Math.max(frameX, 38),
+        Math.max(38, viewfinderDimensions.width - 38)
+      );
+      const clampedY = Math.min(
+        Math.max(frameY, 38),
+        Math.max(38, viewfinderDimensions.height - 38)
+      );
+
+      const offsetX = (viewfinderDimensions.width - cameraSize.width) / 2;
+      const offsetY = (viewfinderDimensions.height - cameraSize.height) / 2;
+      const normX =
+        cameraSize.width > 0
+          ? Math.min(1, Math.max(0, (frameX - offsetX) / cameraSize.width))
+          : 0.5;
+      const normY =
+        cameraSize.height > 0
+          ? Math.min(1, Math.max(0, (frameY - offsetY) / cameraSize.height))
+          : 0.5;
+
+      clearFocusTimers();
+      setShowStatusTooltip(false);
+      setFocusPoint((prev) => ({
+        x: clampedX,
+        y: clampedY,
+        locked: isManualLock,
+        key: prev?.key ?? Date.now(),
+      }));
+
+      focusScaleAnim.stopAnimation();
+      focusOpacityAnim.stopAnimation();
+      focusScaleAnim.setValue(1.36);
+      focusOpacityAnim.setValue(1);
+
+      Animated.parallel([
+        Animated.spring(focusScaleAnim, {
+          toValue: 1,
+          damping: 16,
+          stiffness: 280,
+          useNativeDriver: true,
+        }),
+        Animated.timing(focusOpacityAnim, {
+          toValue: isManualLock ? 0.9 : 1,
+          duration: 140,
+          useNativeDriver: true,
+        }),
+      ]).start();
+
+      if (isInstantPreviewAvailable()) {
+        const viewTag = findNodeHandle(viewfinderRef.current) ?? undefined;
+        void focusAtPointAsync(viewTag, normX, normY, isManualLock);
+      } else {
+        setExpoFallbackAutoFocus('off');
+        expoFocusTriggerTimerRef.current = setTimeout(() => {
+          setExpoFallbackAutoFocus('on');
+        }, 70);
+        if (!isManualLock) {
+          expoFocusPulseTimerRef.current = setTimeout(() => {
+            setExpoFallbackAutoFocus('off');
+          }, 2600);
+        }
+      }
+
+      if (!isManualLock) {
+        scheduleFocusFade(2200);
+      }
+    },
+    [
+      cameraReady,
+      cameraSize.height,
+      cameraSize.width,
+      clearFocusTimers,
+      countdownRemaining,
+      focusMode,
+      focusOpacityAnim,
+      focusScaleAnim,
+      pendingCapture,
+      scheduleFocusFade,
+      viewfinderDimensions.height,
+      viewfinderDimensions.width,
+    ]
+  );
+
+  const handleChangeFocusMode = useCallback(
+    (nextMode: CameraFocusMode) => {
+      setFocusMode(nextMode);
+      if (nextMode === 'auto') {
+        resetFocusToAuto(true);
+        return;
+      }
+      const targetX = focusPointRef.current?.x ?? viewfinderDimensions.width / 2;
+      const targetY = focusPointRef.current?.y ?? viewfinderDimensions.height / 2;
+      triggerFocusAt(targetX, targetY, 'manual');
+    },
+    [
+      resetFocusToAuto,
+      triggerFocusAt,
+      viewfinderDimensions.height,
+      viewfinderDimensions.width,
+    ]
+  );
+
+  const applyExposureBias = useCallback(
+    (nextBias: number, force = false) => {
+      const clamped = Math.min(1, Math.max(-1, nextBias));
+      exposureBiasRef.current = clamped;
+      setExposureBias(clamped);
+
+      if (!isExposureControlAvailable()) {
+        if ((force || Math.abs(clamped) > 0.08) && !exposureHintShownRef.current) {
+          exposureHintShownRef.current = true;
+          showExposureNotice(
+            'Rebuild Android APK (eas build) for hardware brightness & tap focus'
+          );
+        }
+        return;
+      }
+
+      const now = Date.now();
+      if (
+        force ||
+        now - lastAppliedExposureAtRef.current >= 36 ||
+        clamped === -1 ||
+        clamped === 1 ||
+        clamped === 0 ||
+        Math.abs(clamped) < 0.02
+      ) {
+        lastAppliedExposureAtRef.current = now;
+        const viewTag = findNodeHandle(viewfinderRef.current) ?? undefined;
+        void setExposureCompensationAsync(viewTag, clamped).then((applied) => {
+          if (
+            force &&
+            !applied &&
+            Math.abs(clamped) > 0.08 &&
+            !exposureHintShownRef.current
+          ) {
+            exposureHintShownRef.current = true;
+            showExposureNotice('Exposure control unavailable on this camera lens');
+          }
+        });
+      }
+    },
+    [showExposureNotice]
+  );
+
+  const resetBrightnessToDefault = useCallback(
+    (frameX: number, frameY: number) => {
+      if (!cameraReady || pendingCapture || countdownRemaining !== null) {
+        return;
+      }
+      const clampedX = Math.min(
+        Math.max(frameX, 38),
+        Math.max(38, viewfinderDimensions.width - 38)
+      );
+      const clampedY = Math.min(
+        Math.max(frameY, 38),
+        Math.max(38, viewfinderDimensions.height - 38)
+      );
+
+      clearFocusTimers();
+      setIsAdjustingBrightness(false);
+      applyExposureBias(0, true);
+
+      if (Platform.OS === 'android') {
+        try {
+          Vibration.vibrate(10);
+        } catch {
+          // Ignore vibration errors
+        }
+      }
+
+      const isManualLock = focusModeRef.current === 'manual';
+      setFocusPoint((prev) => ({
+        x: clampedX,
+        y: clampedY,
+        locked: isManualLock,
+        key: prev?.key ?? Date.now(),
+      }));
+
+      focusScaleAnim.stopAnimation();
+      focusOpacityAnim.stopAnimation();
+      focusScaleAnim.setValue(1.24);
+      focusOpacityAnim.setValue(1);
+      Animated.parallel([
+        Animated.spring(focusScaleAnim, {
+          toValue: 1,
+          damping: 16,
+          stiffness: 280,
+          useNativeDriver: true,
+        }),
+        Animated.timing(focusOpacityAnim, {
+          toValue: isManualLock ? 0.9 : 1,
+          duration: 120,
+          useNativeDriver: true,
+        }),
+      ]).start();
+
+      if (!isManualLock) {
+        scheduleFocusFade(1800);
+      }
+    },
+    [
+      applyExposureBias,
+      cameraReady,
+      clearFocusTimers,
+      countdownRemaining,
+      focusOpacityAnim,
+      focusScaleAnim,
+      pendingCapture,
+      scheduleFocusFade,
+      viewfinderDimensions.height,
+      viewfinderDimensions.width,
+    ]
+  );
+
+  const canInteractViewfinderRef = useRef(false);
+  canInteractViewfinderRef.current =
+    cameraReady && !pendingCapture && countdownRemaining === null;
+  const viewfinderSizeRef = useRef(viewfinderDimensions);
+  viewfinderSizeRef.current = viewfinderDimensions;
+  const focusModeRef = useRef(focusMode);
+  focusModeRef.current = focusMode;
+  const showZoomDialRef = useRef(showZoomDial);
+  showZoomDialRef.current = showZoomDial;
+  const triggerFocusAtRef = useRef(triggerFocusAt);
+  triggerFocusAtRef.current = triggerFocusAt;
+  const resetBrightnessToDefaultRef = useRef(resetBrightnessToDefault);
+  resetBrightnessToDefaultRef.current = resetBrightnessToDefault;
+  const scheduleFocusFadeRef = useRef(scheduleFocusFade);
+  scheduleFocusFadeRef.current = scheduleFocusFade;
+  const applyExposureBiasRef = useRef(applyExposureBias);
+  applyExposureBiasRef.current = applyExposureBias;
+
+  const focusPanResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: (evt) =>
+          evt.nativeEvent.touches.length === 1 && canInteractViewfinderRef.current,
+        onMoveShouldSetPanResponder: (evt, gs) =>
+          evt.nativeEvent.touches.length === 1 &&
+          canInteractViewfinderRef.current &&
+          (Math.abs(gs.dy) > 4 || Math.abs(gs.dx) > 4),
+        onPanResponderTerminationRequest: (evt) =>
+          evt.nativeEvent.touches.length >= 2,
+        onPanResponderGrant: (evt) => {
+          if (focusHoldTimerRef.current) {
+            clearTimeout(focusHoldTimerRef.current);
+            focusHoldTimerRef.current = null;
+          }
+          const tapX = evt.nativeEvent.locationX;
+          const tapY = evt.nativeEvent.locationY;
+          focusGestureRef.current = {
+            tapX,
+            tapY,
+            startBias: exposureBiasRef.current,
+            dragStartDy: 0,
+            movedFar: false,
+            mode: 'pending',
+          };
+
+          focusHoldTimerRef.current = setTimeout(() => {
+            if (
+              focusGestureRef.current.mode !== 'pending' ||
+              focusGestureRef.current.movedFar
+            ) {
+              return;
+            }
+            focusGestureRef.current.mode = 'locked';
+            setFocusMode('manual');
+            if (Platform.OS === 'android') {
+              try {
+                Vibration.vibrate(10);
+              } catch {
+                // Ignore vibration errors
+              }
+            }
+            triggerFocusAtRef.current(tapX, tapY, 'manual');
+          }, 450);
+        },
+        onPanResponderMove: (evt, gs) => {
+          if (evt.nativeEvent.touches.length >= 2) {
+            if (focusHoldTimerRef.current) {
+              clearTimeout(focusHoldTimerRef.current);
+              focusHoldTimerRef.current = null;
+            }
+            return;
+          }
+
+          if (Math.hypot(gs.dx, gs.dy) >= 12) {
+            focusGestureRef.current.movedFar = true;
+            if (focusHoldTimerRef.current) {
+              clearTimeout(focusHoldTimerRef.current);
+              focusHoldTimerRef.current = null;
+            }
+          }
+
+          // Allow vertical brightness dragging both immediately and after a press-and-hold lock.
+          if (
+            (focusGestureRef.current.mode === 'pending' ||
+              focusGestureRef.current.mode === 'locked') &&
+            Math.abs(gs.dy) >= 7 &&
+            Math.abs(gs.dy) >= Math.abs(gs.dx) * 0.75
+          ) {
+            if (focusHoldTimerRef.current) {
+              clearTimeout(focusHoldTimerRef.current);
+              focusHoldTimerRef.current = null;
+            }
+            focusGestureRef.current.mode = 'drag';
+            focusGestureRef.current.dragStartDy = gs.dy;
+            focusGestureRef.current.startBias = exposureBiasRef.current;
+            setIsAdjustingBrightness(true);
+            if (focusFadeTimerRef.current) {
+              clearTimeout(focusFadeTimerRef.current);
+              focusFadeTimerRef.current = null;
+            }
+            focusOpacityAnim.stopAnimation();
+            focusOpacityAnim.setValue(1);
+            if (!focusPointRef.current) {
+              const { width, height } = viewfinderSizeRef.current;
+              const clampedX = Math.min(
+                Math.max(focusGestureRef.current.tapX, 38),
+                Math.max(38, width - 38)
+              );
+              const clampedY = Math.min(
+                Math.max(focusGestureRef.current.tapY, 38),
+                Math.max(38, height - 38)
+              );
+              focusScaleAnim.stopAnimation();
+              focusScaleAnim.setValue(1);
+              setFocusPoint({
+                x: clampedX,
+                y: clampedY,
+                locked: focusModeRef.current === 'manual',
+                key: Date.now(),
+              });
+            }
+          }
+
+          if (focusGestureRef.current.mode === 'drag') {
+            const deltaDy = gs.dy - focusGestureRef.current.dragStartDy;
+            const nextBias = focusGestureRef.current.startBias - deltaDy / 145;
+            applyExposureBiasRef.current(nextBias, false);
+          }
+        },
+        onPanResponderRelease: () => {
+          if (focusHoldTimerRef.current) {
+            clearTimeout(focusHoldTimerRef.current);
+            focusHoldTimerRef.current = null;
+          }
+          if (showZoomDialRef.current) {
+            setShowZoomDial(false);
+          }
+
+          const { mode, tapX, tapY, movedFar } = focusGestureRef.current;
+          if (mode === 'pending' && !movedFar) {
+            const now = Date.now();
+            const prevTap = lastTapRef.current;
+            const isDoubleTap =
+              prevTap !== null &&
+              now - prevTap.at <= 320 &&
+              Math.hypot(tapX - prevTap.x, tapY - prevTap.y) <= 96;
+
+            if (isDoubleTap) {
+              lastTapRef.current = null;
+              resetBrightnessToDefaultRef.current(tapX, tapY);
+            } else {
+              lastTapRef.current = { x: tapX, y: tapY, at: now };
+              triggerFocusAtRef.current(
+                tapX,
+                tapY,
+                focusModeRef.current === 'manual' ? 'manual' : 'auto'
+              );
+            }
+          } else if (mode === 'drag') {
+            lastTapRef.current = null;
+            applyExposureBiasRef.current(exposureBiasRef.current, true);
+            setIsAdjustingBrightness(false);
+            if (!focusPointRef.current?.locked && focusModeRef.current !== 'manual') {
+              scheduleFocusFadeRef.current(1900);
+            }
+          } else {
+            lastTapRef.current = null;
+            if (
+              focusPointRef.current &&
+              !focusPointRef.current.locked &&
+              focusModeRef.current !== 'manual'
+            ) {
+              scheduleFocusFadeRef.current(1900);
+            }
+          }
+        },
+        onPanResponderTerminate: () => {
+          if (focusHoldTimerRef.current) {
+            clearTimeout(focusHoldTimerRef.current);
+            focusHoldTimerRef.current = null;
+          }
+          lastTapRef.current = null;
+          setIsAdjustingBrightness(false);
+          if (
+            focusPointRef.current &&
+            !focusPointRef.current.locked &&
+            focusModeRef.current !== 'manual'
+          ) {
+            scheduleFocusFadeRef.current(1900);
+          }
+        },
+      }),
+    [focusOpacityAnim, focusScaleAnim]
+  );
+
   const handleChangeAspectRatio = useCallback(
     (nextRatio: CameraAspectOption) => {
       if (nextRatio === aspectRatio) return;
       cancelActiveCountdown();
       resetZoom();
+      resetFocusToAuto(true);
       setCameraReady(false);
+      setSelectedPictureSize(undefined);
       setAspectRatio(nextRatio);
       if (settings.rememberCameraPrefs) {
         void updateAppSettings({ savedAspectRatio: nextRatio });
@@ -377,6 +969,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
     [
       aspectRatio,
       cancelActiveCountdown,
+      resetFocusToAuto,
       resetZoom,
       settings.rememberCameraPrefs,
       updateAppSettings,
@@ -424,8 +1017,12 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
       if (mountRetryTimerRef.current) {
         clearTimeout(mountRetryTimerRef.current);
       }
+      if (exposureNoticeTimerRef.current) {
+        clearTimeout(exposureNoticeTimerRef.current);
+      }
+      clearFocusTimers();
     };
-  }, []);
+  }, [clearFocusTimers]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
@@ -541,8 +1138,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
         try {
           const capturePromise = cameraRef.current.takePictureAsync({
             quality: 1,
-            skipProcessing:
-              currentFacing === 'back' || useInstantPreview || !shouldMirrorFront,
+            skipProcessing: useInstantPreview,
             shutterSound: false,
           });
           const timeoutPromise = new Promise<never>((_, reject) => {
@@ -818,8 +1414,40 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   const toggleFacing = useCallback(() => {
     setShowStatusTooltip(false);
     resetZoom();
+    resetFocusToAuto(true);
+    setSelectedPictureSize(undefined);
     setFacing((prev) => (prev === 'back' ? 'front' : 'back'));
-  }, [resetZoom]);
+  }, [resetFocusToAuto, resetZoom]);
+
+  const refreshPictureSize = useCallback(async () => {
+    if (!cameraRef.current) {
+      return;
+    }
+    const sessionId = cameraSessionIdRef.current;
+    try {
+      const sizes = await cameraRef.current.getAvailablePictureSizesAsync();
+      if (
+        sessionId !== cameraSessionIdRef.current ||
+        !Array.isArray(sizes) ||
+        sizes.length === 0
+      ) {
+        return;
+      }
+      const best = pickBestPictureSize(sizes, aspectRatio);
+      if (best) {
+        setSelectedPictureSize((prev) => (prev === best ? prev : best));
+      }
+    } catch {
+      // Ignore if the camera unmounted or device does not report picture sizes.
+    }
+  }, [aspectRatio]);
+
+  useEffect(() => {
+    if (!cameraReady) {
+      return;
+    }
+    void refreshPictureSize();
+  }, [cameraReady, facing, refreshPictureSize]);
 
   const shutterDisabled =
     (isCapturing && countdownRemaining === null) ||
@@ -896,15 +1524,21 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
               ref={cameraRef}
               style={{ width: cameraSize.width, height: cameraSize.height }}
               facing={facing}
-              mirror={facing === 'front'}
+              mirror={facing === 'front' && settings.mirrorFrontCamera}
+              autofocus={isInstantPreviewAvailable() ? 'off' : expoFallbackAutoFocus}
               animateShutter={false}
               flash={flashMode}
               zoom={zoom}
               ratio={mapAspectToCameraRatio(aspectRatio)}
+              pictureSize={selectedPictureSize}
               mode="picture"
               onCameraReady={() => {
                 mountRetryUsedRef.current = false;
                 setCameraReady(true);
+                void refreshPictureSize();
+                if (Math.abs(exposureBiasRef.current) > 0.01) {
+                  applyExposureBiasRef.current(exposureBiasRef.current, true);
+                }
               }}
               onMountError={() => {
                 captureLockRef.current = false;
@@ -932,6 +1566,106 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
               <View style={[styles.gridLineH, { top: '66.666%' }]} />
             </View>
           )}
+
+          <View
+            collapsable={false}
+            {...focusPanResponder.panHandlers}
+            style={[StyleSheet.absoluteFill, styles.focusTouchLayer]}
+          />
+
+          {focusPoint && (() => {
+            const placeLeft = focusPoint.x > viewfinderDimensions.width - 78;
+            const normLevel = (exposureBias + 1) / 2;
+            const trackHeight = 72;
+            const sunTop = (1 - normLevel) * (trackHeight - 14);
+            const showRail = isAdjustingBrightness || Math.abs(exposureBias) > 0.02;
+            const centerY = trackHeight / 2;
+            const knobCenterY = sunTop + 7;
+            const fillTop = Math.min(centerY, knobCenterY);
+            const fillHeight = Math.abs(knobCenterY - centerY);
+
+            return (
+              <Animated.View
+                key={focusPoint.key}
+                pointerEvents="none"
+                style={[
+                  styles.focusOverlayAnchor,
+                  {
+                    left: focusPoint.x - 21,
+                    top: focusPoint.y - 21,
+                    opacity: focusOpacityAnim,
+                  },
+                ]}
+              >
+                <Animated.View
+                  style={[
+                    styles.focusCornerFrame,
+                    { transform: [{ scale: focusScaleAnim }] },
+                  ]}
+                >
+                  <View
+                    style={[
+                      styles.focusCornerTL,
+                      focusPoint.locked && styles.focusCornerLocked,
+                    ]}
+                  />
+                  <View
+                    style={[
+                      styles.focusCornerTR,
+                      focusPoint.locked && styles.focusCornerLocked,
+                    ]}
+                  />
+                  <View
+                    style={[
+                      styles.focusCornerBL,
+                      focusPoint.locked && styles.focusCornerLocked,
+                    ]}
+                  />
+                  <View
+                    style={[
+                      styles.focusCornerBR,
+                      focusPoint.locked && styles.focusCornerLocked,
+                    ]}
+                  />
+                </Animated.View>
+
+                <View
+                  style={[
+                    styles.brightnessRailWrap,
+                    placeLeft
+                      ? styles.brightnessRailLeft
+                      : styles.brightnessRailRight,
+                    !showRail && styles.brightnessRailSubtle,
+                  ]}
+                >
+                  <View style={[styles.brightnessTrack, { height: trackHeight }]}>
+                    {fillHeight > 1 && (
+                      <View
+                        style={[
+                          styles.brightnessTrackFill,
+                          focusPoint.locked && styles.brightnessTrackFillLocked,
+                          { top: fillTop, height: fillHeight },
+                        ]}
+                      />
+                    )}
+                    <View
+                      style={[
+                        styles.brightnessTrackCenter,
+                        { top: centerY },
+                      ]}
+                    />
+                    <View style={[styles.brightnessSunKnob, { top: sunTop }]}>
+                      <Ionicons
+                        name="sunny"
+                        size={13}
+                        color={focusPoint.locked ? '#A6DFC0' : '#FFFFFF'}
+                      />
+                    </View>
+                  </View>
+                </View>
+              </Animated.View>
+            );
+          })()}
         </View>
       </View>
 
@@ -961,10 +1695,12 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
           timerSeconds={timerSeconds}
           flashMode={flashMode}
           gridMode={gridMode}
+          focusMode={focusMode}
           onChangeAspectRatio={handleChangeAspectRatio}
           onChangeTimerSeconds={setTimerSeconds}
           onChangeFlashMode={setFlashMode}
           onChangeGridMode={handleChangeGridMode}
+          onChangeFocusMode={handleChangeFocusMode}
           onInteract={() => setShowStatusTooltip(false)}
           onOpenSettings={() => {
             setShowStatusTooltip(false);
@@ -1014,12 +1750,23 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
         </View>
       )}
 
-      {/* Capture / Gallery Error Notice */}
-      {captureError && (
-        <View style={[styles.errorPillContainer, { bottom: insets.bottom + 132 }]}>
+      {/* Capture / Gallery Error or Hardware Exposure Notice */}
+      {(captureError || exposureNotice) && (
+        <View
+          pointerEvents="none"
+          style={[styles.errorPillContainer, { bottom: insets.bottom + 132 }]}
+        >
           <GlassCard themeMode="dark" borderRadius={radii.full} contentStyle={styles.errorPillContent}>
-            <Text style={[typography.bodySm, { color: darkTheme.error, textAlign: 'center' }]}>
-              {captureError}
+            <Text
+              style={[
+                typography.bodySm,
+                {
+                  color: captureError ? darkTheme.error : darkTheme.onSurface,
+                  textAlign: 'center',
+                },
+              ]}
+            >
+              {captureError ?? exposureNotice}
             </Text>
           </GlassCard>
         </View>
@@ -1195,6 +1942,110 @@ const styles = StyleSheet.create({
   },
   topRightGroup: {
     alignItems: 'flex-end',
+  },
+  focusTouchLayer: {
+    backgroundColor: 'transparent',
+  },
+  focusOverlayAnchor: {
+    position: 'absolute',
+    width: 42,
+    height: 42,
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 5,
+  },
+  focusCornerFrame: {
+    width: 42,
+    height: 42,
+    position: 'relative',
+  },
+  focusCornerTL: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    width: 10,
+    height: 10,
+    borderTopWidth: 1.6,
+    borderLeftWidth: 1.6,
+    borderColor: 'rgba(255, 255, 255, 0.94)',
+  },
+  focusCornerTR: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    width: 10,
+    height: 10,
+    borderTopWidth: 1.6,
+    borderRightWidth: 1.6,
+    borderColor: 'rgba(255, 255, 255, 0.94)',
+  },
+  focusCornerBL: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    width: 10,
+    height: 10,
+    borderBottomWidth: 1.6,
+    borderLeftWidth: 1.6,
+    borderColor: 'rgba(255, 255, 255, 0.94)',
+  },
+  focusCornerBR: {
+    position: 'absolute',
+    bottom: 0,
+    right: 0,
+    width: 10,
+    height: 10,
+    borderBottomWidth: 1.6,
+    borderRightWidth: 1.6,
+    borderColor: 'rgba(255, 255, 255, 0.94)',
+  },
+  focusCornerLocked: {
+    borderColor: brandColors.syncSage,
+  },
+  brightnessRailWrap: {
+    position: 'absolute',
+    top: -15,
+    width: 22,
+    alignItems: 'center',
+  },
+  brightnessRailRight: {
+    right: -24,
+  },
+  brightnessRailLeft: {
+    left: -24,
+  },
+  brightnessRailSubtle: {
+    opacity: 0.65,
+  },
+  brightnessTrack: {
+    width: 2,
+    borderRadius: 1,
+    backgroundColor: 'rgba(255, 255, 255, 0.34)',
+    alignItems: 'center',
+    position: 'relative',
+  },
+  brightnessTrackFill: {
+    position: 'absolute',
+    width: 2,
+    borderRadius: 1,
+    backgroundColor: 'rgba(255, 255, 255, 0.95)',
+  },
+  brightnessTrackFillLocked: {
+    backgroundColor: brandColors.syncSage,
+  },
+  brightnessTrackCenter: {
+    position: 'absolute',
+    width: 6,
+    height: 1.5,
+    borderRadius: 1,
+    backgroundColor: 'rgba(255, 255, 255, 0.6)',
+  },
+  brightnessSunKnob: {
+    position: 'absolute',
+    width: 18,
+    height: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   tooltipCard: {
     position: 'absolute',

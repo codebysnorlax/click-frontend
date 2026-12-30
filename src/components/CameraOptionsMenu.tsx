@@ -9,17 +9,21 @@ import type {
   CameraTimerOption,
 } from '../types/click';
 
-type SubMenuKind = 'aspect' | 'timer' | 'flash' | null;
+type SubMenuKind = 'aspect' | 'timer' | 'flash' | 'focus' | null;
+
+export type CameraFocusMode = 'auto' | 'manual';
 
 interface CameraOptionsMenuProps {
   aspectRatio: CameraAspectOption;
   timerSeconds: CameraTimerOption;
   flashMode: CameraFlashOption;
   gridMode: CameraGridOption;
+  focusMode: CameraFocusMode;
   onChangeAspectRatio: (next: CameraAspectOption) => void;
   onChangeTimerSeconds: (next: CameraTimerOption) => void;
   onChangeFlashMode: (next: CameraFlashOption) => void;
   onChangeGridMode: (next: CameraGridOption) => void;
+  onChangeFocusMode: (next: CameraFocusMode) => void;
   onOpenSettings: () => void;
   onInteract?: () => void;
 }
@@ -36,6 +40,10 @@ const FLASH_OPTIONS: { label: string; value: CameraFlashOption }[] = [
   { label: 'On', value: 'on' },
   { label: 'Auto', value: 'auto' },
 ];
+const FOCUS_OPTIONS: { label: string; value: CameraFocusMode }[] = [
+  { label: 'Auto', value: 'auto' },
+  { label: 'Manual', value: 'manual' },
+];
 
 /**
  * Top-left expandable camera options menu matching `camera_options_open/screen.png`.
@@ -45,10 +53,12 @@ export const CameraOptionsMenu: React.FC<CameraOptionsMenuProps> = ({
   timerSeconds,
   flashMode,
   gridMode,
+  focusMode,
   onChangeAspectRatio,
   onChangeTimerSeconds,
   onChangeFlashMode,
   onChangeGridMode,
+  onChangeFocusMode,
   onOpenSettings,
   onInteract,
 }) => {
@@ -229,6 +239,59 @@ export const CameraOptionsMenu: React.FC<CameraOptionsMenuProps> = ({
                       onPress={() => {
                         onInteract?.();
                         onChangeFlashMode(opt.value);
+                      }}
+                      style={styles.choiceItem}
+                    >
+                      <Text
+                        style={[
+                          typography.labelMd,
+                          styles.choiceText,
+                          selected ? styles.choiceSelected : styles.choiceUnselected,
+                        ]}
+                      >
+                        {opt.label}
+                      </Text>
+                      {selected && <View style={styles.activeUnderline} />}
+                    </Pressable>
+                  );
+                })}
+              </View>
+            )}
+          </View>
+
+          {/* Focus (Auto / Manual tap-to-lock) */}
+          <View style={styles.row}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Focus mode"
+              onPress={() => toggleSubMenu('focus')}
+              hitSlop={8}
+              style={({ pressed }) => [styles.iconButton, pressed && styles.pressed]}
+            >
+              <Ionicons
+                name="scan-outline"
+                size={20}
+                color={
+                  activeSubMenu === 'focus' || focusMode === 'manual'
+                    ? brandColors.syncSage
+                    : brandColors.glassWhite
+                }
+                style={styles.iconShadow}
+              />
+            </Pressable>
+
+            {activeSubMenu === 'focus' && (
+              <View style={styles.inlineChoices}>
+                <View style={styles.divider} />
+                {FOCUS_OPTIONS.map((opt) => {
+                  const selected = focusMode === opt.value;
+                  return (
+                    <Pressable
+                      key={opt.value}
+                      accessibilityRole="button"
+                      onPress={() => {
+                        onInteract?.();
+                        onChangeFocusMode(opt.value);
                       }}
                       style={styles.choiceItem}
                     >

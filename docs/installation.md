@@ -140,7 +140,7 @@ npx eas-cli@latest build --platform android --profile preview
 npx eas-cli@latest build --platform android --profile production
 ```
 
-3. **Verify**: Download and install the APK (`preview` profile) on your Android phone, open Click, and confirm `Settings -> About -> App Version` shows `v1.1.21`.
+3. **Verify**: Download and install the APK (`preview` profile) on your Android phone, open Click, and confirm `Settings -> About -> App Version` shows `v1.1.22`.
 
 ### Option B: Local native Android build
 

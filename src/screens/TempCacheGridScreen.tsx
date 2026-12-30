@@ -25,10 +25,12 @@ import Animated, {
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { type ViewRef } from 'dissolve-ui';
 import * as Sharing from 'expo-sharing';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AmbientCanvas } from '../components/AmbientCanvas';
 import { GlassCard } from '../components/GlassCard';
+import { useThanosDissolve } from '../components/ThanosDissolveOverlay';
 import { useAppState } from '../context/AppStateContext';
 import { normalizeServerUrl } from '../services/apiClient';
 import {
@@ -53,6 +55,85 @@ import type {
 } from '../types/click';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'TempCacheGrid'>;
+
+const AnimatedRollingCount: React.FC<{ count: number; color: string }> = ({
+  count,
+  color,
+}) => {
+  const prevCountRef = useRef(count);
+  const [display, setDisplay] = useState<{
+    current: number;
+    previous: number;
+    dir: 1 | -1;
+  }>({
+    current: count,
+    previous: count,
+    dir: 1,
+  });
+  const anim = useSharedValue(1);
+
+  useEffect(() => {
+    const prev = prevCountRef.current;
+    if (prev === count) return;
+    const dir: 1 | -1 = count > prev ? 1 : -1;
+    prevCountRef.current = count;
+    setDisplay({ current: count, previous: prev, dir });
+    anim.value = 0;
+    anim.value = withTiming(1, {
+      duration: 180,
+      easing: Easing.out(Easing.cubic),
+    });
+  }, [anim, count]);
+
+  const incomingStyle = useAnimatedStyle(() => ({
+    opacity: anim.value,
+    transform: [
+      {
+        translateY: interpolate(anim.value, [0, 1], [display.dir * 16, 0]),
+      },
+    ],
+  }));
+
+  const outgoingStyle = useAnimatedStyle(() => ({
+    opacity: 1 - anim.value,
+    transform: [
+      {
+        translateY: interpolate(anim.value, [0, 1], [0, -display.dir * 16]),
+      },
+    ],
+  }));
+
+  return (
+    <View style={styles.rollingCountRow}>
+      <View style={styles.rollingCountSlot}>
+        {display.previous !== display.current && (
+          <Animated.Text
+            style={[
+              typography.headlineLgMobile,
+              tabularNumsStyle,
+              styles.rollingCountAbsolute,
+              { color },
+              outgoingStyle,
+            ]}
+          >
+            {display.previous}
+          </Animated.Text>
+        )}
+        <Animated.Text
+          style={[
+            typography.headlineLgMobile,
+            tabularNumsStyle,
+            { color },
+            incomingStyle,
+          ]}
+        >
+          {display.current}
+        </Animated.Text>
+      </View>
+      <Text style={[typography.headlineLgMobile, { color }]}> selected</Text>
+    </View>
+  );
+};
 
 const GRID_GAP = 8;
 const DOCK_HEIGHT = 50;
@@ -226,7 +307,7 @@ function getTimelineBucket(
 
   const yearsAgo = Math.floor(monthsAgo / 12);
   if (yearsAgo === 1) {
-    return { key: 'year-1', label: '1 Year Ago' };
+    return { key: 'year-1', label: 'A Year Ago' };
   }
   return { key: `years-${yearsAgo}`, label: `${yearsAgo} Years Ago` };
 }
@@ -283,6 +364,8 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
   const insets = useSafeAreaInsets();
   const isFocused = useIsFocused();
   const { width: windowWidth } = useWindowDimensions();
+  const screenRootRef = useRef<ViewRef | null>(null);
+  const previewDissolveRef = useRef<ViewRef | null>(null);
   const blurTargetRef = useRef<React.ComponentRef<typeof View> | null>(null);
   const {
     settings,
@@ -321,11 +404,20 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const isSelectionMode = selectedIds.size > 0;
 
+  const { dissolveTargets, overlay: thanosOverlay } = useThanosDissolve(screenRootRef);
+  const tileRefsMap = useRef<Map<string, ViewRef | null>>(new Map());
+  const [isPreviewDissolving, setIsPreviewDissolving] = useState(false);
+  const [dissolvingIds, setDissolvingIds] = useState<Set<string>>(() => new Set());
+
   const [isClearing, setIsClearing] = useState(false);
   const [isActionBusy, setIsActionBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [holdSecondsLeft, setHoldSecondsLeft] = useState<number | null>(null);
   const [previewDeletePillWidth, setPreviewDeletePillWidth] = useState<number>(0);
+
+  useEffect(() => {
+    setIsPreviewDissolving(false);
+  }, [previewPhotoId]);
 
   // Hold-to-force-erase refs
   const holdIntentTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -567,11 +659,57 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
     };
   }, [clearHoldTimers]);
 
+  useEffect(() => {
+    setDissolvingIds((prev) => {
+      if (prev.size === 0) return prev;
+      const activeIds = new Set(realPhotos.map((item) => item.id));
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (activeIds.has(id)) {
+          next.add(id);
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [realPhotos]);
+
+  const dissolvePhotosById = useCallback(
+    async (ids: string[]) => {
+      await dissolveTargets(
+        ids.map((id) => ({ id, node: tileRefsMap.current.get(id) ?? null })),
+        {
+          duration: 820,
+        },
+        (startedIds) => {
+          setDissolvingIds((prev) => {
+            const next = new Set(prev);
+            for (const id of startedIds) {
+              next.add(id);
+            }
+            return next;
+          });
+        }
+      );
+    },
+    [dissolveTargets]
+  );
+
   const handleClear = useCallback(async () => {
     if (isClearing || isActionBusy) return;
     setIsClearing(true);
     setNotice(null);
     try {
+      const clearableIds = realPhotos
+        .filter(
+          (item) => item.status === 'SERVER_VERIFIED' || item.status === 'COMPLETED'
+        )
+        .map((item) => item.id);
+      if (clearableIds.length > 0) {
+        await dissolvePhotosById(clearableIds);
+      }
       const { clearedCount, protectedCount } = await clearVerifiedCache();
       if (clearedCount === 0 && protectedCount > 0) {
         setNotice(
@@ -597,7 +735,7 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
     } finally {
       setIsClearing(false);
     }
-  }, [clearVerifiedCache, isActionBusy, isClearing]);
+  }, [clearVerifiedCache, dissolvePhotosById, isActionBusy, isClearing, realPhotos]);
 
   const executeForceErase = useCallback(async () => {
     if (forceEraseSettledRef.current) return;
@@ -610,6 +748,10 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
     setNotice(null);
 
     try {
+      const idsToDissolve = realPhotos.map((item) => item.id);
+      if (idsToDissolve.length > 0) {
+        await dissolvePhotosById(idsToDissolve);
+      }
       const { deletedCount } = await forceClearAllCache();
       setSelectedIds(new Set());
       redLiquidTranslateX.value = -dockWidth;
@@ -621,7 +763,14 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
     } finally {
       setIsClearing(false);
     }
-  }, [clearHoldTimers, dockWidth, forceClearAllCache, redLiquidTranslateX]);
+  }, [
+    clearHoldTimers,
+    dissolvePhotosById,
+    dockWidth,
+    forceClearAllCache,
+    realPhotos,
+    redLiquidTranslateX,
+  ]);
 
   const executeForceEraseRef = useRef(executeForceErase);
   executeForceEraseRef.current = executeForceErase;
@@ -782,7 +931,11 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
   );
 
   const confirmDeletePhotos = useCallback(
-    (targets: QueuedPhotoRecord[], onDeleted?: () => void) => {
+    (
+      targets: QueuedPhotoRecord[],
+      onDeleted?: () => void,
+      beforeDelete?: () => Promise<void>
+    ) => {
       if (targets.length === 0 || isActionBusy || isClearing) {
         return;
       }
@@ -825,6 +978,13 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
               setIsClearing(true);
               setNotice(null);
               try {
+                if (beforeDelete) {
+                  try {
+                    await beforeDelete();
+                  } catch {
+                    // Ensure deletion still runs even if animation snapshot fails.
+                  }
+                }
                 const { deletedCount } = await deleteSelectedCachedPhotos(idsToDelete);
                 onDeleted?.();
                 setNotice(
@@ -850,8 +1010,13 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
   }, [selectedPhotos, sharePhotosList]);
 
   const handleDeleteSelectedPress = useCallback(() => {
-    confirmDeletePhotos(selectedPhotos, () => setSelectedIds(new Set()));
-  }, [confirmDeletePhotos, selectedPhotos]);
+    const idsToDelete = selectedPhotos.map((item) => item.id);
+    confirmDeletePhotos(
+      selectedPhotos,
+      () => setSelectedIds(new Set()),
+      () => dissolvePhotosById(idsToDelete)
+    );
+  }, [confirmDeletePhotos, dissolvePhotosById, selectedPhotos]);
 
   const handleDockLayout = useCallback((event: LayoutChangeEvent) => {
     const nextWidth = Math.round(event.nativeEvent.layout.width);
@@ -907,6 +1072,7 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
   const renderTile = ({ item }: { item: QueuedPhotoRecord }) => {
     const statusIcon = getStatusIcon(item.status);
     const isSelected = selectedIds.has(item.id);
+    const isDissolving = dissolvingIds.has(item.id);
     const retentionLabel = formatRetentionLabel(
       item,
       settings.cacheRetentionMinutes,
@@ -918,50 +1084,61 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
         onLongPress={() => handleTileLongPress(item.id)}
         delayLongPress={260}
         onPress={() => handleTilePress(item.id)}
-        style={[
-          styles.tile,
-          {
-            width: tileWidth,
-            borderColor: isSelected ? brandColors.syncSage : theme.specularBorder,
-            borderWidth: isSelected ? 2 : 0.75,
-            backgroundColor: theme.surfaceContainer,
-            transform: [{ scale: isSelected ? 0.96 : 1 }],
-          },
-        ]}
+        disabled={isDissolving}
+        style={{ width: tileWidth }}
       >
-        <Image
-          source={{ uri: item.localUri }}
-          style={StyleSheet.absoluteFill}
-          resizeMode="cover"
-        />
+        <View
+          ref={(node) => {
+            if (node) {
+              tileRefsMap.current.set(item.id, node);
+            } else {
+              tileRefsMap.current.delete(item.id);
+            }
+          }}
+          collapsable={false}
+          style={[
+            styles.tile,
+            {
+              width: tileWidth,
+              borderColor: theme.specularBorder,
+              borderWidth: 0.75,
+              backgroundColor: theme.surfaceContainer,
+              opacity: isDissolving ? 0 : 1,
+            },
+          ]}
+        >
+          <Image
+            source={{ uri: item.localUri }}
+            style={StyleSheet.absoluteFill}
+            resizeMode="cover"
+          />
 
-        {isSelected && <View pointerEvents="none" style={styles.selectedScrim} />}
+          {isSelected && (
+            <View pointerEvents="none" style={styles.selectedBadge}>
+              <Ionicons
+                name="checkmark-circle"
+                size={20}
+                color={brandColors.syncSage}
+              />
+            </View>
+          )}
 
-        {isSelected && (
-          <View pointerEvents="none" style={styles.selectedBadge}>
+          {retentionLabel && (
+            <View pointerEvents="none" style={styles.retentionBadge}>
+              <Text style={[styles.retentionBadgeText, tabularNumsStyle]}>
+                {retentionLabel}
+              </Text>
+            </View>
+          )}
+
+          <View pointerEvents="none" style={styles.statusIconWrap}>
             <Ionicons
-              name="checkmark-circle"
-              size={20}
-              color={brandColors.syncSage}
+              name={statusIcon.icon}
+              size={16}
+              color={statusIcon.color}
+              style={styles.statusIconShadow}
             />
           </View>
-        )}
-
-        {retentionLabel && (
-          <View pointerEvents="none" style={styles.retentionBadge}>
-            <Text style={[styles.retentionBadgeText, tabularNumsStyle]}>
-              {retentionLabel}
-            </Text>
-          </View>
-        )}
-
-        <View pointerEvents="none" style={styles.statusIconWrap}>
-          <Ionicons
-            name={statusIcon.icon}
-            size={16}
-            color={statusIcon.color}
-            style={styles.statusIconShadow}
-          />
         </View>
       </Pressable>
     );
@@ -1016,7 +1193,7 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
   const clearDisabled = realPhotos.length === 0 || isClearing || isActionBusy;
 
   return (
-    <View style={styles.root}>
+    <View ref={screenRootRef} collapsable={false} style={styles.root}>
       <AmbientCanvas themeMode={settings.theme} blurTargetRef={blurTargetRef}>
         {/* Header */}
         <View
@@ -1048,9 +1225,16 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
               >
                 <Ionicons name="arrow-back" size={22} color={theme.onSurface} />
               </Pressable>
-              <Text style={[typography.headlineLgMobile, { color: theme.onSurface }]}>
-                {isSelectionMode ? `${selectedIds.size} selected` : 'Cache'}
-              </Text>
+              {isSelectionMode ? (
+                <AnimatedRollingCount
+                  count={selectedIds.size}
+                  color={theme.onSurface}
+                />
+              ) : (
+                <Text style={[typography.headlineLgMobile, { color: theme.onSurface }]}>
+                  Cache
+                </Text>
+              )}
             </View>
 
             {isSelectionMode ? (
@@ -1158,7 +1342,7 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
           <FlatList
             data={timelineItems}
             keyExtractor={(item) => item.key}
-            extraData={`${Array.from(selectedIds).join(',')}-${nowMs}-${settings.cacheRetentionMinutes}`}
+            extraData={`${Array.from(selectedIds).join(',')}-${Array.from(dissolvingIds).join(',')}-${nowMs}-${settings.cacheRetentionMinutes}`}
             renderItem={renderTimelineItem}
             contentContainerStyle={[
               styles.gridContent,
@@ -1433,7 +1617,14 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
               </View>
             </View>
 
-            <View style={styles.previewImageStage}>
+            <View
+              ref={previewDissolveRef}
+              collapsable={false}
+              style={[
+                styles.previewImageStage,
+                { opacity: isPreviewDissolving ? 0 : 1 },
+              ]}
+            >
               <Image
                 source={{ uri: previewPhoto.localUri }}
                 resizeMode="contain"
@@ -1492,7 +1683,22 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
                   disabled={isActionBusy || isClearing}
                   onLayout={handlePreviewDeleteLayout}
                   onPress={() => {
-                    confirmDeletePhotos([previewPhoto], () => setPreviewPhotoId(null));
+                    confirmDeletePhotos(
+                      [previewPhoto],
+                      () => {
+                        setPreviewPhotoId(null);
+                      },
+                      () =>
+                        dissolveTargets(
+                          [{ id: previewPhoto.id, node: previewDissolveRef.current }],
+                          {
+                            duration: 820,
+                          },
+                          () => {
+                            setIsPreviewDissolving(true);
+                          }
+                        )
+                    );
                   }}
                   style={({ pressed }) => [
                     styles.previewActionPill,
@@ -1560,6 +1766,8 @@ export const TempCacheGridScreen: React.FC<Props> = ({ navigation }) => {
           </View>
         );
       })()}
+
+      {thanosOverlay}
     </View>
   );
 };
@@ -1633,9 +1841,18 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     position: 'relative',
   },
-  selectedScrim: {
-    ...StyleSheet.absoluteFill,
-    backgroundColor: 'rgba(0, 0, 0, 0.18)',
+  rollingCountRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  rollingCountSlot: {
+    overflow: 'hidden',
+    position: 'relative',
+    justifyContent: 'center',
+  },
+  rollingCountAbsolute: {
+    position: 'absolute',
+    left: 0,
   },
   selectedBadge: {
     position: 'absolute',
