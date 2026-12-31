@@ -320,6 +320,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
     >
   >(new Map());
   const cameraSessionIdRef = useRef(0);
+  const pictureSizeReqIdRef = useRef(0);
   const mountRetryUsedRef = useRef(false);
   const mountRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const deviceOrientationRef = useRef<0 | 90 | -90>(0);
@@ -1138,7 +1139,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
         try {
           const capturePromise = cameraRef.current.takePictureAsync({
             quality: 1,
-            skipProcessing: useInstantPreview,
+            skipProcessing: useInstantPreview && currentFacing === 'front' && shouldMirrorFront,
             shutterSound: false,
           });
           const timeoutPromise = new Promise<never>((_, reject) => {
@@ -1413,21 +1414,27 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
 
   const toggleFacing = useCallback(() => {
     setShowStatusTooltip(false);
+    cancelActiveCountdown();
     resetZoom();
     resetFocusToAuto(true);
+    cameraSessionIdRef.current += 1;
+    pictureSizeReqIdRef.current += 1;
+    setCameraReady(false);
     setSelectedPictureSize(undefined);
     setFacing((prev) => (prev === 'back' ? 'front' : 'back'));
-  }, [resetFocusToAuto, resetZoom]);
+  }, [cancelActiveCountdown, resetFocusToAuto, resetZoom]);
 
   const refreshPictureSize = useCallback(async () => {
     if (!cameraRef.current) {
       return;
     }
     const sessionId = cameraSessionIdRef.current;
+    const reqId = ++pictureSizeReqIdRef.current;
     try {
       const sizes = await cameraRef.current.getAvailablePictureSizesAsync();
       if (
         sessionId !== cameraSessionIdRef.current ||
+        reqId !== pictureSizeReqIdRef.current ||
         !Array.isArray(sizes) ||
         sizes.length === 0
       ) {
@@ -1447,7 +1454,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
       return;
     }
     void refreshPictureSize();
-  }, [cameraReady, facing, refreshPictureSize]);
+  }, [cameraReady, refreshPictureSize]);
 
   const shutterDisabled =
     (isCapturing && countdownRemaining === null) ||

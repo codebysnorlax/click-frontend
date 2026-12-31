@@ -288,7 +288,12 @@ class InstantPreviewSnapshotModule : Module() {
             } else {
               aeBuilder.setAutoCancelDuration(4, TimeUnit.SECONDS)
             }
-            aeBuilder.build()
+            val aeAction = aeBuilder.build()
+            if (!camera.cameraInfo.isFocusMeteringSupported(aeAction)) {
+              promise.resolve(false)
+              return@runOnUiThread
+            }
+            aeAction
           }
 
           val future = camera.cameraControl.startFocusAndMetering(action)

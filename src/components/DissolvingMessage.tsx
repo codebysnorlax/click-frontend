@@ -25,6 +25,7 @@ export interface DissolvingMessageProps {
   onDelete: () => void;
   preset?: DissolvingPreset;
   duration?: number;
+  triggerOn?: 'longPress' | 'press' | 'manual';
   style?: StyleProp<ViewStyle>;
 }
 
@@ -32,7 +33,14 @@ export const DissolvingMessage = React.forwardRef<
   DissolvingMessageHandle,
   DissolvingMessageProps
 >(function DissolvingMessage(
-  { children, onDelete, preset = 'dust', duration = 700, style },
+  {
+    children,
+    onDelete,
+    preset = 'dust',
+    duration = 700,
+    triggerOn = 'longPress',
+    style,
+  },
   forwardedRef
 ) {
   const { ref, dissolving, dissolve } = useDissolve();
@@ -59,15 +67,28 @@ export const DissolvingMessage = React.forwardRef<
     [handleDelete]
   );
 
+  const content = (
+    <View
+      ref={ref}
+      collapsable={false}
+      style={[style, { opacity: dissolving ? 0 : 1 }]}
+    >
+      {children}
+    </View>
+  );
+
+  if (triggerOn === 'manual') {
+    return content;
+  }
+
   return (
-    <Pressable disabled={dissolving} onPress={() => void handleDelete()}>
-      <View
-        ref={ref}
-        collapsable={false}
-        style={[style, { opacity: dissolving ? 0 : 1 }]}
-      >
-        {children}
-      </View>
+    <Pressable
+      disabled={dissolving}
+      delayLongPress={450}
+      onLongPress={triggerOn === 'longPress' ? () => void handleDelete() : undefined}
+      onPress={triggerOn === 'press' ? () => void handleDelete() : undefined}
+    >
+      {content}
     </Pressable>
   );
 });

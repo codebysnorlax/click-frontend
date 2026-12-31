@@ -16,6 +16,7 @@ import {
 import { capture, frames, measure, type ViewRef } from 'dissolve-ui';
 import * as Haptics from 'expo-haptics';
 import {
+  cancelAnimation,
   Easing,
   makeMutable,
   runOnJS,
@@ -321,6 +322,8 @@ const ThanosBatchCanvas: React.FC<{ batch: ActiveBatch }> = ({ batch }) => {
 
     return () => {
       cancelled = true;
+      cancelAnimation(progress);
+      handleFinished();
     };
   }, [batch, handleFinished, progress]);
 
@@ -371,6 +374,8 @@ export function useThanosDissolve(rootRef: React.RefObject<ViewRef | null>) {
       }
 
       const duration = opts.duration ?? DEFAULT_DURATION_MS;
+      const ownedImages: SkImage[] = [];
+      let committedToBatch = false;
 
       try {
         const [rootBox, captured] = await Promise.all([
@@ -403,6 +408,7 @@ export function useThanosDissolve(rootRef: React.RefObject<ViewRef | null>) {
             shot.image.dispose();
             continue;
           }
+          ownedImages.push(shot.image);
           visibleShots.push({
             id,
             image: shot.image,
@@ -438,6 +444,7 @@ export function useThanosDissolve(rootRef: React.RefObject<ViewRef | null>) {
           startedIds.push(item.id);
         }
 
+        committedToBatch = true;
         await new Promise<void>((resolve) => {
           const batchKey = `batch-${Date.now()}-${Math.random()}`;
           setBatch({
@@ -455,6 +462,15 @@ export function useThanosDissolve(rootRef: React.RefObject<ViewRef | null>) {
           });
         });
       } catch {
+        if (!committedToBatch) {
+          for (const img of ownedImages) {
+            try {
+              img.dispose();
+            } catch {
+              // Ignore already disposed image
+            }
+          }
+        }
         setBatch(null);
       }
     },

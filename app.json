@@ -2,7 +2,7 @@
   "expo": {
     "name": "Click",
     "slug": "click",
-    "version": "1.1.22",
+    "version": "1.1.23",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -47,7 +47,19 @@
       "expo-font",
       "expo-sharing",
       "./plugins/withAndroidRepositories",
-      "./plugins/withLocalCleartextTraffic"
+      "./plugins/withLocalCleartextTraffic",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "buildArchs": ["arm64-v8a"],
+            "useLegacyPackaging": true,
+            "enableMinifyInReleaseBuilds": true,
+            "enableShrinkResourcesInReleaseBuilds": true,
+            "extraProguardRules": "-keep class eightbitlab.com.blurview.** { *; }\n-keep class expo.modules.blur.** { *; }\n-keep class expo.modules.instantpreviewsnapshot.** { *; }\n-keep class expo.modules.camera.** { *; }\n-keep class androidx.camera.** { *; }\n-keep class com.reactnative.skia.** { *; }\n-keep class com.swmansion.reanimated.** { *; }\n-keep class com.swmansion.worklets.** { *; }\n-keep class com.swmansion.gesturehandler.** { *; }"
+          }
+        }
+      ]
     ],
     "extra": {
       "eas": {

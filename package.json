@@ -1,6 +1,6 @@
 {
   "name": "click",
-  "version": "1.1.22",
+  "version": "1.1.23",
   "main": "index.ts",
   "dependencies": {
     "@expo/vector-icons": "^15.0.2",
@@ -10,6 +10,7 @@
     "dissolve-ui": "^0.2.0",
     "expo": "~58.1.5",
     "expo-blur": "~58.0.7",
+    "expo-build-properties": "~58.0.12",
     "expo-camera": "~58.0.15",
     "expo-crypto": "~58.0.9",
     "expo-device": "~58.0.5",

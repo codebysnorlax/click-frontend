@@ -1,6 +1,6 @@
 # Click Frontend
 
-Click Frontend is an Expo and React Native camera app (`v1.1.22`) built primarily for Android. It saves captured photos in private app storage instead of your device gallery, verifies them with SHA-256 checksums, and backs up original-quality JPEGs to a self-hosted [Click Server](https://github.com/codebysnorlax/click-server).
+Click Frontend is an Expo and React Native camera app (`v1.1.23`) built primarily for Android. It saves captured photos in private app storage instead of your device gallery, verifies them with SHA-256 checksums, and backs up original-quality JPEGs to a self-hosted [Click Server](https://github.com/codebysnorlax/click-server).
 
 After the server confirms durable storage, Click automatically removes old local copies on a schedule you control. Unsynced photos are never deleted automatically.
 
