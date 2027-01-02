@@ -118,7 +118,10 @@ function pickBestPictureSize(
   }
 
   const targetRatio = getTargetAspectRatio(aspectRatio);
-  const matching = parsed.filter((s) => Math.abs(s.ratio - targetRatio) <= 0.03);
+  const matching = parsed.filter((s) => Math.abs(s.ratio - targetRatio) <= 0.04);
+  if (matching.length === 0 && aspectRatio === '1:1') {
+    return undefined;
+  }
   const pool = matching.length > 0 ? matching : parsed;
 
   pool.sort((a, b) => b.pixels - a.pixels);
@@ -321,6 +324,8 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   >(new Map());
   const cameraSessionIdRef = useRef(0);
   const pictureSizeReqIdRef = useRef(0);
+  const bestPictureSizeCacheRef = useRef<Map<string, string>>(new Map());
+  const cancelledCaptureIdsRef = useRef<Set<string>>(new Set());
   const mountRetryUsedRef = useRef(false);
   const mountRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const deviceOrientationRef = useRef<0 | 90 | -90>(0);
@@ -961,7 +966,9 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
       resetZoom();
       resetFocusToAuto(true);
       setCameraReady(false);
-      setSelectedPictureSize(undefined);
+      setSelectedPictureSize(
+        bestPictureSizeCacheRef.current.get(`${facing}:${nextRatio}`)
+      );
       setAspectRatio(nextRatio);
       if (settings.rememberCameraPrefs) {
         void updateAppSettings({ savedAspectRatio: nextRatio });
@@ -970,6 +977,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
     [
       aspectRatio,
       cancelActiveCountdown,
+      facing,
       resetFocusToAuto,
       resetZoom,
       settings.rememberCameraPrefs,
@@ -1112,17 +1120,23 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
 
     const sessionId = cameraSessionIdRef.current;
     const captureId = Crypto.randomUUID();
+    const shutterStartMs = Date.now();
     const captureRotationDeg = deviceOrientationRef.current;
     const currentFacing = facing;
+    const currentAspect = aspectRatio;
+    const currentPictureSize = selectedPictureSize;
     const shouldMirrorFront = settings.mirrorFrontCamera;
     const useInstantPreview = isInstantPreviewAvailable();
     const viewTag = findNodeHandle(viewfinderRef.current) ?? undefined;
+    const willSkipProcessing =
+      useInstantPreview && currentFacing === 'front' && shouldMirrorFront;
 
     setCaptureError(null);
     triggerShutterEffects();
 
     const captureFullResWithTimeout = () => {
       const prevCapture = inFlightNativeCaptureRef.current;
+      let captureRawDone: Promise<void> = Promise.resolve();
 
       const runCapture = async (): Promise<{
         uri: string;
@@ -1138,14 +1152,18 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
         let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
         try {
           const capturePromise = cameraRef.current.takePictureAsync({
-            quality: 1,
-            skipProcessing: useInstantPreview && currentFacing === 'front' && shouldMirrorFront,
+            quality: 0.92,
+            skipProcessing: willSkipProcessing,
             shutterSound: false,
           });
+          captureRawDone = capturePromise.then(
+            () => {},
+            () => {}
+          );
           const timeoutPromise = new Promise<never>((_, reject) => {
             timeoutHandle = setTimeout(() => {
               reject(new Error('CAPTURE_TIMEOUT'));
-            }, 6000);
+            }, 15000);
           });
           const photo = await Promise.race([capturePromise, timeoutPromise]);
           if (!photo?.uri) {
@@ -1161,8 +1179,8 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
 
       const taskPromise = runCapture();
       inFlightNativeCaptureRef.current = taskPromise.then(
-        () => {},
-        () => {}
+        () => captureRawDone,
+        () => captureRawDone
       );
       return taskPromise;
     };
@@ -1175,13 +1193,21 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
     > => {
       try {
         const photo = await fullResPromise;
-        if (sessionId !== cameraSessionIdRef.current) {
+        const nativeElapsedMs = Date.now() - shutterStartMs;
+        console.info(
+          `[ClickCapture] native complete id=${captureId} facing=${currentFacing} aspect=${currentAspect} ` +
+            `pictureSize=${currentPictureSize ?? 'auto'} skipProcessing=${willSkipProcessing} ` +
+            `resolution=${photo.width ?? '?'}x${photo.height ?? '?'} nativeMs=${nativeElapsedMs}`
+        );
+
+        if (cancelledCaptureIdsRef.current.has(captureId)) {
+          cancelledCaptureIdsRef.current.delete(captureId);
           deleteTempFile(photo.uri);
           return { ok: false, reason: 'STALE_SESSION' };
         }
 
         let sourceForTemp = photo.uri;
-        if (useInstantPreview && currentFacing === 'front' && shouldMirrorFront) {
+        if (willSkipProcessing) {
           const flippedDestUri = `${Paths.cache.uri.replace(
             /\/+$/,
             ''
@@ -1194,6 +1220,17 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
         }
 
         const tempFile = await moveCaptureToTemp(sourceForTemp, captureId);
+        const totalElapsedMs = Date.now() - shutterStartMs;
+        console.info(
+          `[ClickCapture] full-res ready id=${captureId} facing=${currentFacing} aspect=${currentAspect} ` +
+            `resolution=${photo.width ?? '?'}x${photo.height ?? '?'} sizeBytes=${tempFile.sizeBytes} ` +
+            `totalMs=${totalElapsedMs}`
+        );
+        if (cancelledCaptureIdsRef.current.has(captureId)) {
+          cancelledCaptureIdsRef.current.delete(captureId);
+          deleteTempFile(tempFile.localUri);
+          return { ok: false, reason: 'STALE_SESSION' };
+        }
         return {
           ok: true,
           result: tempFile,
@@ -1201,6 +1238,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
           height: photo.height,
         };
       } catch (err) {
+        cancelledCaptureIdsRef.current.delete(captureId);
         if (err instanceof Error && err.message === 'STALE_SESSION') {
           return { ok: false, reason: 'STALE_SESSION' };
         }
@@ -1241,6 +1279,10 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
         }
 
         if (preview?.uri) {
+          console.info(
+            `[ClickCapture] preview grab id=${captureId} resolution=${preview.width}x${preview.height} ` +
+              `previewMs=${Date.now() - shutterStartMs}`
+          );
           const backgroundOutcomePromise = finalizeFullRes(captureFullResWithTimeout());
           pendingMovesRef.current.set(captureId, backgroundOutcomePromise);
 
@@ -1288,10 +1330,12 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
       setCountdownRemaining(null);
     }
   }, [
+    aspectRatio,
     cameraReady,
     facing,
     getViewfinderRectSync,
     pendingCapture,
+    selectedPictureSize,
     settings.mirrorFrontCamera,
     triggerShutterEffects,
   ]);
@@ -1361,7 +1405,9 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
     const outcomePromise = pendingMovesRef.current.get(capture.id);
     pendingMovesRef.current.delete(capture.id);
     if (outcomePromise) {
+      cancelledCaptureIdsRef.current.add(capture.id);
       void outcomePromise.then((outcome) => {
+        cancelledCaptureIdsRef.current.delete(capture.id);
         if (outcome.ok) {
           deleteTempFile(outcome.result.localUri);
         }
@@ -1386,6 +1432,10 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
           setCaptureError("Couldn't save the captured photo. Try again.");
           return;
         }
+        console.info(
+          `[ClickCapture] accepted capture id=${capture.id} file=${capture.fileName} ` +
+            `resolution=${capture.photoWidth ?? '?'}x${capture.photoHeight ?? '?'} sizeBytes=${capture.sizeBytes}`
+        );
         const result = await acceptCapturedPhoto(capture);
         if (result.galleryError) {
           setCaptureError(result.galleryError);
@@ -1404,6 +1454,11 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
         return;
       }
 
+      console.info(
+        `[ClickCapture] accepted full-res id=${capture.id} file=${outcome.result.fileName} ` +
+          `isPreviewFile=${outcome.result.localUri === capture.previewTempUri} ` +
+          `resolution=${outcome.width ?? '?'}x${outcome.height ?? '?'} sizeBytes=${outcome.result.sizeBytes}`
+      );
       const result = await acceptCapturedPhoto(outcome.result);
       if (result.galleryError) {
         setCaptureError(result.galleryError);
@@ -1413,6 +1468,7 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
   );
 
   const toggleFacing = useCallback(() => {
+    const nextFacing: CameraType = facing === 'back' ? 'front' : 'back';
     setShowStatusTooltip(false);
     cancelActiveCountdown();
     resetZoom();
@@ -1420,9 +1476,11 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
     cameraSessionIdRef.current += 1;
     pictureSizeReqIdRef.current += 1;
     setCameraReady(false);
-    setSelectedPictureSize(undefined);
-    setFacing((prev) => (prev === 'back' ? 'front' : 'back'));
-  }, [cancelActiveCountdown, resetFocusToAuto, resetZoom]);
+    setSelectedPictureSize(
+      bestPictureSizeCacheRef.current.get(`${nextFacing}:${aspectRatio}`)
+    );
+    setFacing(nextFacing);
+  }, [aspectRatio, cancelActiveCountdown, facing, resetFocusToAuto, resetZoom]);
 
   const refreshPictureSize = useCallback(async () => {
     if (!cameraRef.current) {
@@ -1441,13 +1499,18 @@ export const CameraScreen: React.FC<Props> = ({ navigation }) => {
         return;
       }
       const best = pickBestPictureSize(sizes, aspectRatio);
+      console.info(
+        `[ClickCapture] picture sizes facing=${facing} aspect=${aspectRatio} ` +
+          `chosen=${best ?? 'none'} available=${sizes.join(',')}`
+      );
       if (best) {
+        bestPictureSizeCacheRef.current.set(`${facing}:${aspectRatio}`, best);
         setSelectedPictureSize((prev) => (prev === best ? prev : best));
       }
     } catch {
       // Ignore if the camera unmounted or device does not report picture sizes.
     }
-  }, [aspectRatio]);
+  }, [aspectRatio, facing]);
 
   useEffect(() => {
     if (!cameraReady) {

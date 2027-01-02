@@ -113,6 +113,7 @@ class InstantPreviewSnapshotModule : Module() {
 
           val rawWidth = bitmap.width
           val rawHeight = bitmap.height
+          val previewStartMs = System.currentTimeMillis()
 
           moduleScope.launch {
             var scaledBitmap: Bitmap? = null
@@ -136,6 +137,13 @@ class InstantPreviewSnapshotModule : Module() {
               FileOutputStream(outFile).use { stream ->
                 targetBitmap.compress(Bitmap.CompressFormat.JPEG, 90, stream)
               }
+              val previewMs = System.currentTimeMillis() - previewStartMs
+              android.util.Log.i(
+                "InstantPreviewSnapshot",
+                "[ClickCapture] previewGrab: raw=${rawWidth}x${rawHeight}, " +
+                  "preview=${targetBitmap.width}x${targetBitmap.height}, " +
+                  "bytes=${outFile.length()}, durationMs=$previewMs"
+              )
               val result = Bundle().apply {
                 putString("uri", Uri.fromFile(outFile).toString())
                 putInt("width", targetBitmap.width)
@@ -162,6 +170,7 @@ class InstantPreviewSnapshotModule : Module() {
     }
 
     AsyncFunction("flipJpegHorizontalAsync") { sourceUri: String, destUri: String, promise: Promise ->
+      val flipStartMs = System.currentTimeMillis()
       moduleScope.launch {
         var sourceBitmap: Bitmap? = null
         var transformedBitmap: Bitmap? = null
@@ -172,6 +181,7 @@ class InstantPreviewSnapshotModule : Module() {
             promise.reject("ERR_SOURCE_MISSING", "Source JPEG does not exist.", null)
             return@launch
           }
+          val beforeBytes = sourceFile.length()
           destFile.parentFile?.mkdirs()
 
           val exif = ExifInterface(sourceFile.absolutePath)
@@ -209,7 +219,7 @@ class InstantPreviewSnapshotModule : Module() {
           val outputBitmap = transformedBitmap ?: decoded
 
           FileOutputStream(destFile).use { stream ->
-            outputBitmap.compress(Bitmap.CompressFormat.JPEG, 98, stream)
+            outputBitmap.compress(Bitmap.CompressFormat.JPEG, 92, stream)
           }
 
           val destExif = ExifInterface(destFile.absolutePath)
@@ -219,6 +229,14 @@ class InstantPreviewSnapshotModule : Module() {
             ExifInterface.ORIENTATION_NORMAL.toString()
           )
           destExif.saveAttributes()
+
+          val flipMs = System.currentTimeMillis() - flipStartMs
+          android.util.Log.i(
+            "InstantPreviewSnapshot",
+            "[ClickCapture] flipJpegHorizontal: quality=92, " +
+              "beforeBytes=$beforeBytes, afterBytes=${destFile.length()}, " +
+              "resolution=${outputBitmap.width}x${outputBitmap.height}, durationMs=$flipMs"
+          )
 
           promise.resolve(Uri.fromFile(destFile).toString())
         } catch (e: Throwable) {
